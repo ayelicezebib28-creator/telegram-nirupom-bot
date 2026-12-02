@@ -26,8 +26,8 @@ FIREBASE_URL = FIREBASE_URL.rstrip("/")
 bot = telebot.TeleBot(TOKEN, threaded=False)
 
 # Support Username & Admin IDs
-support_admin_username = "@TG_Logs01"
-ADMIN_IDS = [9038799543]
+support_admin_username = "@Himen1976"
+ADMIN_IDS = [9202227543]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 MIN_DEPOSIT = 2.00
 
