@@ -27,7 +27,7 @@ bot = telebot.TeleBot(TOKEN, threaded=False)
 
 # Support Username & Admin IDs
 support_admin_username = "@Himen1976"
-ADMIN_IDS = [9202227543,6911427937]
+ADMIN_IDS = [9202227543, 6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 MIN_DEPOSIT = 2.00
 
@@ -184,7 +184,6 @@ def format_country_display_name(country_key, raw_name, lang_code="en"):
     clean_en = strip_leading_flag(country_key)
     clean_raw = strip_leading_flag(raw_name if raw_name else country_key)
     if lang_code == "zh":
-        # If raw_name already has Chinese characters (different from English key), use it
         if clean_raw and clean_raw.lower() != clean_en.lower() and any('\u4e00' <= ch <= '\u9fff' for ch in clean_raw):
             return clean_raw
         key_lower = clean_en.lower()
@@ -279,7 +278,36 @@ DEFAULT_DATABASE = {
     }
 }
 
-product_inventory = DEFAULT_DATABASE["product_inventory"]
+product_inventory = {
+    "Countries": {
+        "type": "countries",
+        "items": dict(DEFAULT_DATABASE["product_inventory"]["Countries"]["items"])
+    }
+}
+
+def get_countries_items(create_if_missing=False):
+    """Safely returns product_inventory['Countries']['items'] dictionary."""
+    global product_inventory
+    if not isinstance(product_inventory, dict):
+        if not create_if_missing:
+            return {}
+        product_inventory = {}
+
+    countries_node = product_inventory.get("Countries")
+    if not isinstance(countries_node, dict):
+        if not create_if_missing:
+            return {}
+        countries_node = {"type": "countries", "items": {}}
+        product_inventory["Countries"] = countries_node
+
+    items_node = countries_node.get("items")
+    if not isinstance(items_node, dict):
+        if not create_if_missing:
+            return {}
+        items_node = {}
+        countries_node["items"] = items_node
+
+    return items_node
 
 # ----------------- FIREBASE HELPER FUNCTIONS -----------------
 def fb_get(path):
@@ -345,15 +373,26 @@ def load_data_from_firebase():
 
     inv = fb_get("product_inventory")
     if inv and isinstance(inv, dict):
-        if "Countries" in inv and "items" in inv["Countries"]:
+        if "Countries" in inv and isinstance(inv["Countries"], dict):
+            if not isinstance(inv["Countries"].get("items"), dict):
+                inv["Countries"]["items"] = {}
             for c_key, c_val in inv["Countries"]["items"].items():
-                if "accounts" not in c_val or c_val["accounts"] is None:
+                if not isinstance(c_val, dict):
+                    inv["Countries"]["items"][c_key] = {
+                        "code": "",
+                        "price": 1.00,
+                        "names": {"en": c_key, "zh": format_country_display_name(c_key, c_key, "zh")},
+                        "accounts": [],
+                        "zip_files": []
+                    }
+                    c_val = inv["Countries"]["items"][c_key]
+                if "accounts" not in c_val or not isinstance(c_val["accounts"], list):
                     c_val["accounts"] = []
-                if "zip_files" not in c_val or c_val["zip_files"] is None:
+                if "zip_files" not in c_val or not isinstance(c_val["zip_files"], list):
                     c_val["zip_files"] = []
                 else:
                     for zf in c_val["zip_files"]:
-                        if "extracted_files" not in zf or zf["extracted_files"] is None:
+                        if isinstance(zf, dict) and ("extracted_files" not in zf or not isinstance(zf["extracted_files"], list)):
                             zf["extracted_files"] = []
         product_inventory = inv
 
@@ -635,16 +674,18 @@ def get_products_countries_keyboard(user_id):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
     markup = types.InlineKeyboardMarkup(row_width=1)
-    if "Countries" in product_inventory and "items" in product_inventory["Countries"]:
-        for country, data in product_inventory["Countries"]["items"].items():
-            c_code = data.get("code", "")
-            raw_name = data.get("names", {}).get(lang_code, country)
-            clean_name = format_country_display_name(country, raw_name, lang_code)
-            flag = get_country_flag(country, c_code)
-            zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in data.get("zip_files", []))
-            total_stock = len(data.get("accounts", [])) + zip_stock_count
-            btn_text = f"{flag} {clean_name} ({c_code}) [{total_stock}]"
-            markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{country}"))
+    items = get_countries_items(create_if_missing=False)
+    for country, data in items.items():
+        if not isinstance(data, dict):
+            continue
+        c_code = data.get("code", "")
+        raw_name = data.get("names", {}).get(lang_code, country) if isinstance(data.get("names"), dict) else country
+        clean_name = format_country_display_name(country, raw_name, lang_code)
+        flag = get_country_flag(country, c_code)
+        zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in data.get("zip_files", []) if isinstance(zf, dict))
+        total_stock = len(data.get("accounts", [])) + zip_stock_count
+        btn_text = f"{flag} {clean_name} ({c_code}) [{total_stock}]"
+        markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{country}"))
     markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
     return markup
 
@@ -771,9 +812,10 @@ def handle_document_uploads(message):
     user_id = message.from_user.id
     if user_states.get(user_id) == "waiting_for_zip_file" and is_admin(user_id):
         country_name = temp_admin_data.get(user_id)
-        file_info = bot.get_file(message.document.file_id)
-        downloaded_file = bot.download_file(file_info.file_path)
-        if country_name in product_inventory["Countries"]["items"]:
+        items = get_countries_items(create_if_missing=True)
+        if country_name in items:
+            file_info = bot.get_file(message.document.file_id)
+            downloaded_file = bot.download_file(file_info.file_path)
             temp_admin_data[f"zip_bytes_{user_id}"] = downloaded_file
             user_states[user_id] = "waiting_for_zip_2fa"
             response_msg = (
@@ -935,7 +977,8 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, "❌ Please enter a country name:")
             return
         c_name = strip_leading_flag(text.strip()).capitalize()
-        if c_name not in product_inventory["Countries"]["items"]:
+        items = get_countries_items(create_if_missing=True)
+        if c_name not in items:
             temp_admin_data[user_id] = c_name
             user_states[user_id] = "waiting_for_country_code"
             bot.send_message(message.chat.id, f"📱 Now enter country phone code for {c_name} (e.g., +880):")
@@ -948,8 +991,9 @@ def handle_all_messages(message):
         c_code = text.strip()
         c_name = temp_admin_data.get(user_id)
         if c_name and c_code:
+            items = get_countries_items(create_if_missing=True)
             zh_name = format_country_display_name(c_name, c_name, "zh")
-            product_inventory["Countries"]["items"][c_name] = {
+            items[c_name] = {
                 "code": c_code,
                 "price": 1.00,
                 "names": {"en": c_name, "zh": zh_name},
@@ -964,12 +1008,13 @@ def handle_all_messages(message):
 
     if state.startswith("waiting_for_edit_price_") and is_admin(user_id):
         country_name = state.replace("waiting_for_edit_price_", "")
+        items = get_countries_items(create_if_missing=True)
         try:
             new_price = float(text.strip())
             if new_price < 0:
                 raise ValueError()
-            if country_name in product_inventory["Countries"]["items"]:
-                product_inventory["Countries"]["items"][country_name]["price"] = new_price
+            if country_name in items and isinstance(items[country_name], dict):
+                items[country_name]["price"] = new_price
                 save_inventory()
                 bot.send_message(message.chat.id, f"✅ Price for {country_name} successfully updated to ${new_price:.2f}!", reply_markup=get_admin_panel_keyboard(user_id))
             else:
@@ -982,12 +1027,14 @@ def handle_all_messages(message):
     if state.startswith("waiting_for_rename_country_") and is_admin(user_id):
         old_country = state.replace("waiting_for_rename_country_", "")
         new_country = strip_leading_flag(text.strip()).capitalize()
-        proto_items = product_inventory["Countries"]["items"]
+        proto_items = get_countries_items(create_if_missing=True)
         if new_country in proto_items:
             bot.send_message(message.chat.id, f"⚠️ Country {new_country} already exists!")
         elif old_country in proto_items:
             proto_items[new_country] = proto_items.pop(old_country)
-            if "names" in proto_items[new_country]:
+            if isinstance(proto_items[new_country], dict):
+                if "names" not in proto_items[new_country] or not isinstance(proto_items[new_country]["names"], dict):
+                    proto_items[new_country]["names"] = {}
                 proto_items[new_country]["names"]["en"] = new_country
                 proto_items[new_country]["names"]["zh"] = format_country_display_name(new_country, new_country, "zh")
             save_inventory()
@@ -1015,7 +1062,8 @@ def handle_all_messages(message):
         tfa_code = text.strip()
         country_name = temp_admin_data.get(user_id)
         raw_zip_bytes = temp_admin_data.get(f"zip_bytes_{user_id}")
-        if country_name and raw_zip_bytes and tfa_code:
+        items = get_countries_items(create_if_missing=True)
+        if country_name in items and raw_zip_bytes and tfa_code:
             zip_bytes = io.BytesIO(raw_zip_bytes)
             try:
                 with pyzipper.AESZipFile(zip_bytes, 'r') as zf:
@@ -1025,11 +1073,13 @@ def handle_all_messages(message):
                     if not valid_files:
                         bot.send_message(message.chat.id, "❌ The ZIP archive contains no valid files.", reply_markup=get_admin_panel_keyboard(user_id))
                     else:
-                        if "zip_files" not in product_inventory["Countries"]["items"][country_name]:
-                            product_inventory["Countries"]["items"][country_name]["zip_files"] = []
+                        if not isinstance(items[country_name], dict):
+                            items[country_name] = {"code": "", "price": 1.00, "names": {"en": country_name, "zh": format_country_display_name(country_name, country_name, "zh")}, "accounts": [], "zip_files": []}
+                        if "zip_files" not in items[country_name] or not isinstance(items[country_name]["zip_files"], list):
+                            items[country_name]["zip_files"] = []
 
                         zip_b64 = base64.b64encode(raw_zip_bytes).decode('utf-8')
-                        product_inventory["Countries"]["items"][country_name]["zip_files"].append({
+                        items[country_name]["zip_files"].append({
                             "zip_b64": zip_b64,
                             "2fa": tfa_code,
                             "extracted_files": valid_files
@@ -1051,7 +1101,6 @@ def handle_all_messages(message):
         order_id = state.replace("waiting_for_txid_", "")
         trx_text_clean = text.strip() if text else ""
 
-        # Check duplicate TxID if user submitted text
         if trx_text_clean:
             if trx_text_clean.lower() in used_txids:
                 bot.send_message(message.chat.id, t["txid_used"])
@@ -1071,7 +1120,6 @@ def handle_all_messages(message):
         pending_deposits[dep_id] = dep_data
         save_pending_deposit(dep_id, dep_data)
 
-        admin_id = ADMIN_IDS[0]
         user_name = message.from_user.first_name or "N/A"
         username = f"@{message.from_user.username}" if message.from_user.username else "N/A"
 
@@ -1093,11 +1141,12 @@ def handle_all_messages(message):
             f"──────────────────────\n"
             f"Click buttons below to Accept or Reject:"
         )
-        try:
-            bot.copy_message(chat_id=admin_id, from_chat_id=message.chat.id, message_id=message.message_id)
-            bot.send_message(admin_id, admin_notification, reply_markup=admin_markup)
-        except Exception as e:
-            print(f"Failed to send proof to admin: {e}")
+        for adm_id in ADMIN_IDS:
+            try:
+                bot.copy_message(chat_id=adm_id, from_chat_id=message.chat.id, message_id=message.message_id)
+                bot.send_message(adm_id, admin_notification, reply_markup=admin_markup)
+            except Exception as e:
+                print(f"Failed to send proof to admin {adm_id}: {e}")
 
         bot.send_message(message.chat.id, t["proof_sent"], reply_markup=get_main_menu_keyboard(user_id))
         return
@@ -1133,8 +1182,9 @@ def handle_all_messages(message):
 def process_product_purchase(chat_id, user_id, item_key, qty):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
-    if "Countries" in product_inventory and item_key in product_inventory["Countries"]["items"]:
-        c_data = product_inventory["Countries"]["items"][item_key]
+    items = get_countries_items(create_if_missing=False)
+    if item_key in items and isinstance(items[item_key], dict):
+        c_data = items[item_key]
         price_per_unit = c_data.get("price", 1.00)
         zip_list = c_data.get("zip_files", [])
         accounts_list = c_data.get("accounts", [])
@@ -1142,7 +1192,7 @@ def process_product_purchase(chat_id, user_id, item_key, qty):
         bot.send_message(chat_id, t["product_not_found"])
         return
 
-    zip_total_files = sum(len(zf.get("extracted_files", [])) for zf in zip_list)
+    zip_total_files = sum(len(zf.get("extracted_files", [])) for zf in zip_list if isinstance(zf, dict))
     total_stock = len(accounts_list) + zip_total_files
     if total_stock < qty:
         bot.send_message(chat_id, t["insufficient_stock"].format(stock=total_stock), reply_markup=get_main_menu_keyboard(user_id))
@@ -1159,7 +1209,8 @@ def process_product_purchase(chat_id, user_id, item_key, qty):
         return
 
     flag = get_country_flag(item_key, c_data.get("code", ""))
-    display_country_name = format_country_display_name(item_key, c_data.get("names", {}).get(lang_code, item_key), lang_code)
+    raw_c_name = c_data.get("names", {}).get(lang_code, item_key) if isinstance(c_data.get("names"), dict) else item_key
+    display_country_name = format_country_display_name(item_key, raw_c_name, lang_code)
     clean_en_name = format_country_display_name(item_key, item_key, "en")
     delivered_count = 0
     for _ in range(qty):
@@ -1177,7 +1228,6 @@ def process_product_purchase(chat_id, user_id, item_key, qty):
                 files_in_zip = zip_item["extracted_files"]
                 target_file_name = files_in_zip[0]
 
-                # Build single file zip BEFORE popping or deducting balance
                 single_zip_buffer = io.BytesIO()
                 with pyzipper.AESZipFile(single_zip_buffer, 'w', compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as new_zip:
                     new_zip.setpassword(tfa_code.encode('utf-8'))
@@ -1187,7 +1237,6 @@ def process_product_purchase(chat_id, user_id, item_key, qty):
                         new_zip.writestr(os.path.basename(target_file_name), file_data)
                 single_zip_buffer.seek(0)
 
-                # Now safely deduct balance and update inventory
                 files_in_zip.pop(0)
                 if len(files_in_zip) == 0:
                     zip_list.pop(0)
@@ -1539,13 +1588,15 @@ def handle_inline_clicks(call):
 
     elif call.data.startswith("select_country_"):
         country = call.data.replace("select_country_", "")
-        c_data = product_inventory["Countries"]["items"].get(country, {})
+        items = get_countries_items(create_if_missing=False)
+        c_data = items.get(country, {}) if isinstance(items.get(country), dict) else {}
         price = c_data.get("price", 1.00)
         c_code = c_data.get("code", "")
         flag = get_country_flag(country, c_code)
-        clean_name = format_country_display_name(country, c_data.get("names", {}).get(lang_code, country), lang_code)
+        raw_c_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
+        clean_name = format_country_display_name(country, raw_c_name, lang_code)
         bot.answer_callback_query(call.id, clean_name)
-        zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []))
+        zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict))
         stock_count = len(c_data.get("accounts", [])) + zip_stock_count
         markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
@@ -1567,9 +1618,11 @@ def handle_inline_clicks(call):
 
     elif call.data.startswith("buy_country_"):
         country = call.data.replace("buy_country_", "")
-        c_data = product_inventory["Countries"]["items"].get(country, {})
+        items = get_countries_items(create_if_missing=False)
+        c_data = items.get(country, {}) if isinstance(items.get(country), dict) else {}
         flag = get_country_flag(country, c_data.get("code", ""))
-        clean_name = format_country_display_name(country, c_data.get("names", {}).get(lang_code, country), lang_code)
+        raw_c_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
+        clean_name = format_country_display_name(country, raw_c_name, lang_code)
         bot.answer_callback_query(call.id, clean_name)
         try:
             proto_qty_text = t["qty_header"].format(flag=flag, name=clean_name)
@@ -1604,16 +1657,16 @@ def handle_inline_clicks(call):
         if not is_admin(user_id):
             return
         markup = types.InlineKeyboardMarkup(row_width=1)
-        proto_items = product_inventory.get("Countries", {}).get("items", {})
-        if proto_items:
-            for c_name, c_val in proto_items.items():
-                flag = get_country_flag(c_name, c_val.get("code", ""))
-                clean_c = format_country_display_name(c_name, c_name, "en")
-                markup.add(
-                    types.InlineKeyboardButton(f"💵 Edit Price: {flag} {clean_c}", callback_data=f"admin_edit_price_{c_name}"),
-                    types.InlineKeyboardButton(f"✏️ Rename: {flag} {clean_c}", callback_data=f"admin_rename_country_{c_name}"),
-                    types.InlineKeyboardButton(f"❌ Delete: {flag} {clean_c}", callback_data=f"admin_delete_country_{c_name}")
-                )
+        proto_items = get_countries_items(create_if_missing=False)
+        for c_name, c_val in proto_items.items():
+            c_dict = c_val if isinstance(c_val, dict) else {}
+            flag = get_country_flag(c_name, c_dict.get("code", ""))
+            clean_c = format_country_display_name(c_name, c_name, "en")
+            markup.add(
+                types.InlineKeyboardButton(f"💵 Edit Price: {flag} {clean_c}", callback_data=f"admin_edit_price_{c_name}"),
+                types.InlineKeyboardButton(f"✏️ Rename: {flag} {clean_c}", callback_data=f"admin_rename_country_{c_name}"),
+                types.InlineKeyboardButton(f"❌ Delete: {flag} {clean_c}", callback_data=f"admin_delete_country_{c_name}")
+            )
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
         bot.answer_callback_query(call.id, "Countries Edit Menu")
         try:
@@ -1627,7 +1680,9 @@ def handle_inline_clicks(call):
             return
         country_name = call.data.replace("admin_edit_price_", "")
         user_states[user_id] = f"waiting_for_edit_price_{country_name}"
-        current_price = product_inventory["Countries"]["items"].get(country_name, {}).get("price", 1.00)
+        items = get_countries_items(create_if_missing=False)
+        c_dict = items.get(country_name, {}) if isinstance(items.get(country_name), dict) else {}
+        current_price = c_dict.get("price", 1.00)
         bot.answer_callback_query(call.id, f"Edit Price {country_name}")
         try:
             bot.edit_message_text(f"💵 Edit Price for {country_name}\n\nCurrent Price: ${current_price:.2f}\n\nPlease send new price (e.g., 1.50 or 2):", call.message.chat.id, call.message.message_id)
@@ -1651,14 +1706,15 @@ def handle_inline_clicks(call):
         if not is_admin(user_id):
             return
         country_name = call.data.replace("admin_delete_country_", "")
-        proto_items = product_inventory.get("Countries", {}).get("items", {})
+        proto_items = get_countries_items(create_if_missing=False)
         if country_name in proto_items:
             del proto_items[country_name]
             save_inventory()
             bot.answer_callback_query(call.id, f"Deleted {country_name}")
             markup = types.InlineKeyboardMarkup(row_width=1)
             for c, c_val in proto_items.items():
-                flag = get_country_flag(c, c_val.get("code", ""))
+                c_dict = c_val if isinstance(c_val, dict) else {}
+                flag = get_country_flag(c, c_dict.get("code", ""))
                 clean_c = format_country_display_name(c, c, "en")
                 markup.add(
                     types.InlineKeyboardButton(f"💵 Edit Price: {flag} {clean_c}", callback_data=f"admin_edit_price_{c}"),
@@ -1678,8 +1734,10 @@ def handle_inline_clicks(call):
         if not is_admin(user_id):
             return
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for c, c_val in product_inventory["Countries"]["items"].items():
-            flag = get_country_flag(c, c_val.get("code", ""))
+        items = get_countries_items(create_if_missing=False)
+        for c, c_val in items.items():
+            c_dict = c_val if isinstance(c_val, dict) else {}
+            flag = get_country_flag(c, c_dict.get("code", ""))
             clean_c = format_country_display_name(c, c, "en")
             markup.add(types.InlineKeyboardButton(f"🗂️ {flag} {clean_c}", callback_data=f"select_zip_country_{c}"))
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
