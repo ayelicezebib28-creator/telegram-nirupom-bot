@@ -27,7 +27,7 @@ bot = telebot.TeleBot(TOKEN, threaded=False)
 
 # Support Username & Admin IDs
 support_admin_username = "@Himen1976"
-ADMIN_IDS = [9202227543]
+ADMIN_IDS = [9202227543,6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 MIN_DEPOSIT = 2.00
 
