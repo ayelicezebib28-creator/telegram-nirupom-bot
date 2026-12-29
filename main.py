@@ -620,7 +620,20 @@ def is_admin(user_id):
 
 LANG = {
     "en": {
-        "welcome": "📍 Main Menu\n👋 Hello {user_name}!\n\nWelcome to Telegram Bot!\n\nMain Features:\n• Products - Browse and buy products\n• Account - Manage your account\n• Language - Language settings\n• Balance - Recharge & deposit (USDT)\n• Stars & Premium - Telegram Stars & Premium\n• Support: {support_user} - 24/7 online service\n\nTips:\nClick the buttons below to access features!",
+        "welcome": (
+            "✅Our store business\n\n"
+            "Aircraft number, agreement number, direct landing number (tdata) wholesale/retail! Wholesale price for one ❗️ Open an airplane membership\n"
+            "One-month membership, three-month membership, half-year membership, one-year membership\n\n"
+            "❗️ For unused products from our store, please purchase a small amount for testing first to avoid unnecessary disputes! Thank you for your cooperation!\n\n"
+            "❗️ Disclaimer: All products in this store are for entertainment testing only and may not be used for illegal activities! Please comply with local laws and regulations!\n\n"
+            "✅Recent risk control has been serious, special friendly reminder\n\n"
+            "‼️Batch pickup is completed, please check the account status according to the proportion\n"
+            "‼️If there is any problem with your account, please leave a message within two hours and I will handle it. It will not expire soon.\n"
+            "    Do not accept after-sales service after use\n"
+            "All accounts,‼️After-sales time: First login completed within one hour after purchase‼️\n\n"
+            "After-sales standards: include first sign-in, two-way, dead account, frozen. Regarding the situation where the number is lost within seconds after the account is added, please pick up a small amount to test first. If it is normal, you can continue to purchase‼️\n\n"
+            "👤 {user_name} | 💬 Support: {support_user}"
+        ),
         "products": (
             "🛒 Please select a product:\n\n"
             "⚠️ If you have not used our products, please purchase a small amount for testing first to avoid unnecessary disputes! Thank you for your cooperation!\n\n"
@@ -693,7 +706,20 @@ LANG = {
         )
     },
     "zh": {
-        "welcome": "📍 主菜单\n👋 你好 {user_name}！\n\n欢迎使用电报机器人！\n\n主要功能：\n• 产品 - 浏览并购买产品\n• 账户 - 管理您的账户\n• 语言 - 切换语言选项\n• 余额 - 充值 (USDT)\n• 星星与会员 - Telegram Stars 与会员\n• 客服：{support_user} - 7/24在线服务\n\n提示：\n点击下方按钮访问各项功能！",
+        "welcome": (
+            "✅本店业务\n\n"
+            "飞机号、协议号、直登号（tdata）批发/零售！一件也是批发价 ❗️ 开通飞机会员\n"
+            "月卡会员、季卡会员、半年卡会员、年卡会员\n\n"
+            "❗️ 本店未使用的产品，请先少量购买测试，以避免不必要的纠纷！感谢您的配合！\n\n"
+            "❗️ 免责声明：本店所有产品仅用于娱乐测试，不得用于违法活动！请遵守当地法律法规！\n\n"
+            "✅近期风控较严，特别温馨提示\n\n"
+            "‼️批次提货完成后，请按比例核对账号状态\n"
+            "‼️如账号有任何问题，请在两小时内留言处理，短期不会过期。\n"
+            "    使用后不接受售后\n"
+            "所有账号，‼️售后时间：购买后一小时内完成首登‼️\n\n"
+            "售后标准：包括首登、双向、死号、冻结。关于上号后几秒内掉线的情况，请先少量提货测试，正常后再继续购买‼️\n\n"
+            "👤 {user_name} | 💬 客服：{support_user}"
+        ),
         "products": (
             "🛒 请选择产品分类：\n\n"
             "⚠️ 如果您尚未使用过我们的产品，请先购买少量进行测试，以避免不必要的纠纷！感谢您的配合！\n\n"
