@@ -7,6 +7,7 @@ import os
 import io
 import time
 import base64
+import copy
 import requests
 from flask import Flask, request
 
@@ -24,10 +25,13 @@ FIREBASE_URL = FIREBASE_URL.rstrip("/")
 
 bot = telebot.TeleBot(TOKEN, threaded=False)
 
-# Support Username & Admin IDs
-support_admin_username = "@Himen1976"
+# Support Usernames, Channel & Admin IDs
+SUPPORT_USERNAMES = ["@yanzu555888", "@btc88oo"]
+CHANNEL_USERNAME = "@TG_WS_bulk"
 ADMIN_IDS = [9202227543, 6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
+USDT_TRC20_ADDRESS = os.environ.get("USDT_TRC20_ADDRESS", "TLciFN9Z7DGSsK6eHNP1WGHQxLWN29o2n7")
+USDT_BEP20_ADDRESS = os.environ.get("USDT_BEP20_ADDRESS", "0x8fd14bf35fc69d0354b5202c936e4ddce33733f9")
 MIN_DEPOSIT = 2.00
 
 # Button display toggles
@@ -47,6 +51,12 @@ used_txids = set()
 user_languages = {}
 all_users = set()
 temp_admin_data = {}
+
+def format_support_channel_block(lang_code="en"):
+    support_lines = "\n".join(f"Support: {u}" for u in SUPPORT_USERNAMES)
+    if lang_code == "zh":
+        return f"{support_lines}\n频道: {CHANNEL_USERNAME}"
+    return f"{support_lines}\nchannel: {CHANNEL_USERNAME}"
 
 # ----------------- COUNTRY FLAG & CHINESE NAME HELPER -----------------
 COUNTRY_ZH_NAMES = {
@@ -510,7 +520,7 @@ def fb_delete(path):
 
 def load_data_from_firebase():
     global user_balances, user_purchases, user_deposits, user_reg_dates, user_languages, all_users
-    global product_inventory, support_admin_username, pending_deposits, used_txids
+    global product_inventory, SUPPORT_USERNAMES, CHANNEL_USERNAME, pending_deposits, used_txids
 
     b = fb_get("user_balances")
     if b and isinstance(b, dict):
@@ -550,9 +560,13 @@ def load_data_from_firebase():
     if inv and isinstance(inv, dict):
         product_inventory = normalize_inventory_structure(inv)
 
-    sup = fb_get("support_admin_username")
-    if sup:
-        support_admin_username = sup
+    sup_list = fb_get("support_usernames")
+    if isinstance(sup_list, list) and sup_list:
+        SUPPORT_USERNAMES = [u if str(u).startswith("@") else f"@{u}" for u in sup_list if u]
+
+    ch = fb_get("channel_username")
+    if isinstance(ch, str) and ch.strip():
+        CHANNEL_USERNAME = ch.strip() if ch.strip().startswith("@") else f"@{ch.strip()}"
 
 def ensure_user_registered(user_id):
     is_new = False
@@ -582,7 +596,8 @@ def save_inventory():
     return fb_put("product_inventory", product_inventory)
 
 def save_support():
-    fb_put("support_admin_username", support_admin_username)
+    fb_put("support_usernames", SUPPORT_USERNAMES)
+    fb_put("channel_username", CHANNEL_USERNAME)
 
 def save_pending_deposit(dep_id, data):
     fb_put(f"pending_deposits/{dep_id}", data)
@@ -632,7 +647,7 @@ LANG = {
             "    Do not accept after-sales service after use\n"
             "All accounts,‼️After-sales time: First login completed within one hour after purchase‼️\n\n"
             "After-sales standards: include first sign-in, two-way, dead account, frozen. Regarding the situation where the number is lost within seconds after the account is added, please pick up a small amount to test first. If it is normal, you can continue to purchase‼️\n\n"
-            "👤 {user_name} | 💬 Support: {support_user}"
+            "👤 {user_name}\n{contact_block}"
         ),
         "products": (
             "🛒 Please select a product:\n\n"
@@ -642,8 +657,8 @@ LANG = {
         "region_countries": "📁 {region_name}\n\nSelect a country:",
         "account": "◆ USER CENTER / ACCOUNT\n────────────────────────\nUser ID: {user_id}\nUsername: {username}\nBalance: ${balance:.2f}\nPurchased: {purchased_total}",
         "deposit": "Select amount (USDT):",
-        "support": "📞 Support Center\n\nFor any help, issues or assistance, please contact our support admin:\n👉 {support_user}",
-        "stars": "⭐ Stars & Premium\n\nFor Telegram Stars & Premium orders, please contact our support admin:\n👉 {support_user}",
+        "support": "📞 Support Center\n\nFor any help, issues or assistance, please contact:\n{contact_block}",
+        "stars": "⭐ Stars & Premium\n\nFor Telegram Stars & Premium orders, please contact:\n{contact_block}",
         "language": "🌐 Language Settings\n\nPlease click the button below to switch language:",
         "admin": "🛠️ Welcome to Admin Panel\n\nChoose an option below:",
         "menu_products": "🛍️ Products",
@@ -718,7 +733,7 @@ LANG = {
             "    使用后不接受售后\n"
             "所有账号，‼️售后时间：购买后一小时内完成首登‼️\n\n"
             "售后标准：包括首登、双向、死号、冻结。关于上号后几秒内掉线的情况，请先少量提货测试，正常后再继续购买‼️\n\n"
-            "👤 {user_name} | 💬 客服：{support_user}"
+            "👤 {user_name}\n{contact_block}"
         ),
         "products": (
             "🛒 请选择产品分类：\n\n"
@@ -728,8 +743,8 @@ LANG = {
         "region_countries": "📁 {region_name}\n\n请选择国家：",
         "account": "◆ 用户中心 / 账户信息\n────────────────────────\n用户 ID: {user_id}\n用户名: {username}\n余额: ${balance:.2f}\n已购总额: {purchased_total}",
         "deposit": "请选择充值金额 (USDT)：",
-        "support": "📞 支持中心\n\n如有任何帮助、问题或协助，请直接联系我们的支持管理员：\n👉 {support_user}",
-        "stars": "⭐ 星星与会员\n\n如需购买 Telegram Stars 或会员，请联系我们的支持管理员：\n👉 {support_user}",
+        "support": "📞 支持中心\n\n如有任何帮助、问题或协助，请联系：\n{contact_block}",
+        "stars": "⭐ 星星与会员\n\n如需购买 Telegram Stars 或会员，请联系：\n{contact_block}",
         "language": "🌐 语言设置\n\n请点击下方按钮切换语言：",
         "admin": "🛠️ 欢迎来到管理面板\n\n在下方选择一个选项：",
         "menu_products": "🛍️ 产品",
@@ -810,7 +825,6 @@ def get_main_menu_keyboard(user_id):
         types.KeyboardButton(t["menu_support"]),
         types.KeyboardButton(t["menu_stars"]),
     )
-    markup.add(types.KeyboardButton(t["menu_support"]))
     if is_admin(user_id):
         markup.add(types.KeyboardButton(t["menu_admin"]))
     return markup
@@ -1041,7 +1055,8 @@ def send_welcome(message):
     lang_code = get_lang(user_id)
     default_user = "用户" if lang_code == "zh" else "User"
     user_name = message.from_user.first_name or default_user
-    welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, support_user=support_admin_username)
+    contact_block = format_support_channel_block(lang_code)
+    welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, contact_block=contact_block)
     bot.send_message(message.chat.id, welcome_text, reply_markup=get_main_menu_keyboard(user_id))
 
 @bot.message_handler(commands=['admin'])
@@ -1089,7 +1104,7 @@ def handle_document_uploads(message):
 
 @bot.message_handler(content_types=['text', 'photo', 'video', 'audio'])
 def handle_all_messages(message):
-    global support_admin_username
+    global SUPPORT_USERNAMES, CHANNEL_USERNAME
     user_id = message.from_user.id
     ensure_user_registered(user_id)
 
@@ -1137,10 +1152,10 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, account_text, reply_markup=get_account_keyboard(user_id))
             return
         elif is_support:
-            bot.send_message(message.chat.id, t["support"].format(support_user=support_admin_username))
+            bot.send_message(message.chat.id, t["support"].format(contact_block=format_support_channel_block(lang_code)))
             return
         elif is_stars:
-            bot.send_message(message.chat.id, t["stars"].format(support_user=support_admin_username))
+            bot.send_message(message.chat.id, t["stars"].format(contact_block=format_support_channel_block(lang_code)))
             return
 
     # 2. Admin-only states
@@ -1155,16 +1170,18 @@ def handle_all_messages(message):
         return
 
     if state == "waiting_for_new_support_username" and is_admin(user_id):
-        if not text:
-            bot.send_message(message.chat.id, "❌ Please enter a valid username:")
+        raw_items = [x.strip() for x in text.replace(",", " ").split() if x.strip()]
+        if not raw_items:
+            bot.send_message(message.chat.id, "❌ Please enter at least one valid username:")
             return
-        new_support = text.strip()
-        if not new_support.startswith("@"):
-            new_support = "@" + new_support
-        support_admin_username = new_support
+        SUPPORT_USERNAMES = [u if u.startswith("@") else f"@{u}" for u in raw_items]
         save_support()
         user_states.pop(user_id, None)
-        bot.send_message(message.chat.id, f"✅ Support admin username successfully updated to: {support_admin_username}", reply_markup=get_admin_panel_keyboard(user_id))
+        bot.send_message(
+            message.chat.id,
+            f"✅ Support usernames updated:\n{format_support_channel_block('en')}",
+            reply_markup=get_admin_panel_keyboard(user_id)
+        )
         return
 
     if state == "waiting_for_mgmt_search" and is_admin(user_id):
@@ -1470,6 +1487,7 @@ def handle_all_messages(message):
         return
 
 def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
+    global product_inventory
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
     found_region, c_data = find_country_in_regions(item_key, preferred_region=region_key)
@@ -1500,8 +1518,16 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
         )
         return
 
-    flag = get_country_flag(item_key, c_data.get("code", ""))
-    raw_c_name = c_data.get("names", {}).get(lang_code, item_key) if isinstance(c_data.get("names"), dict) else item_key
+    snapshot_inventory = copy.deepcopy(product_inventory)
+    snapshot_balance = user_balances.get(user_id, 0.0)
+    snapshot_purchases = copy.deepcopy(user_purchases.get(user_id, []))
+
+    _, target_c_data = find_country_in_regions(item_key, preferred_region=found_region)
+    zip_list = target_c_data.get("zip_files", [])
+    accounts_list = target_c_data.get("accounts", [])
+
+    flag = get_country_flag(item_key, target_c_data.get("code", ""))
+    raw_c_name = target_c_data.get("names", {}).get(lang_code, item_key) if isinstance(target_c_data.get("names"), dict) else item_key
     display_country_name = format_country_display_name(item_key, raw_c_name, lang_code)
     clean_en_name = format_country_display_name(item_key, item_key, "en")
     delivered_count = 0
@@ -1574,8 +1600,11 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
                 bot.send_message(chat_id, success_text)
         except Exception as e:
             print(f"Error in delivering product: {e}")
+            product_inventory = snapshot_inventory
+            user_balances[user_id] = snapshot_balance
+            user_purchases[user_id] = snapshot_purchases
             bot.send_message(chat_id, t["deliver_err"].format(err=str(e)))
-            break
+            return
 
     if delivered_count > 0:
         save_user_data(user_id)
@@ -1595,7 +1624,7 @@ def handle_inline_clicks(call):
         user_states[user_id] = "waiting_for_new_support_username"
         bot.answer_callback_query(call.id, "Change Support Username")
         try:
-            bot.edit_message_text("📞 Change Support Username\n\nPlease send new support username (e.g., @YourUsername):", call.message.chat.id, call.message.message_id)
+            bot.edit_message_text("📞 Change Support Username\n\nPlease send support username(s) (e.g., @yanzu555888 @btc88oo):", call.message.chat.id, call.message.message_id)
         except Exception:
             pass
         return
@@ -2203,7 +2232,7 @@ def handle_inline_clicks(call):
             send_val = f"{calculated_val:.3f} USDT"
             credit_val = f"${current_amount:.2f}"
             currency_type = "USDT · TRC20"
-            wallet_address = "TLciFN9Z7DGSsK6eHNP1WGHQxLWN29o2n7"
+            wallet_address = USDT_TRC20_ADDRESS
             network_name = "Tron (TRC20)"
             net_code = "tron"
         else:
@@ -2211,7 +2240,7 @@ def handle_inline_clicks(call):
             send_val = f"{calculated_val:.3f} USDT"
             credit_val = f"${current_amount:.2f}"
             currency_type = "USDT · BEP20"
-            wallet_address = "0x8fd14bf35fc69d0354b5202c936e4ddce33733f9"
+            wallet_address = USDT_BEP20_ADDRESS
             network_name = "BNB Smart Chain (BEP20)"
             net_code = "bsc"
 
