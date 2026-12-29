@@ -32,7 +32,8 @@ ADMIN_IDS = [9202227543, 6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 USDT_TRC20_ADDRESS = os.environ.get("USDT_TRC20_ADDRESS", "TW3gYi4JW1Hdux7osirWetpcbgJfyrng5J")
 USDT_BEP20_ADDRESS = os.environ.get("USDT_BEP20_ADDRESS", "0xa3c93bd81ef7a6d47164a437fd357662aa8c0341")
-MIN_DEPOSIT = float(os.environ.get("MIN_DEPOSIT", "2.00"))
+MIN_DEPOSIT_TRC20 = float(os.environ.get("MIN_DEPOSIT_TRC20", os.environ.get("MIN_DEPOSIT", "2.00")))
+MIN_DEPOSIT_BEP20 = float(os.environ.get("MIN_DEPOSIT_BEP20", os.environ.get("MIN_DEPOSIT", "2.00")))
 
 # Button display toggles
 SHOW_REGION_STOCK = True
@@ -51,6 +52,9 @@ used_txids = set()
 user_languages = {}
 all_users = set()
 temp_admin_data = {}
+
+def get_min_deposit_any():
+    return min(MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20)
 
 def format_support_channel_block(lang_code="en"):
     support_lines = "\n".join(f"Support: {u}" for u in SUPPORT_USERNAMES)
@@ -521,7 +525,7 @@ def fb_delete(path):
 def load_data_from_firebase():
     global user_balances, user_purchases, user_deposits, user_reg_dates, user_languages, all_users
     global product_inventory, SUPPORT_USERNAMES, CHANNEL_USERNAME, pending_deposits, used_txids
-    global USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT
+    global USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
 
     b = fb_get("user_balances")
     if b and isinstance(b, dict):
@@ -575,11 +579,32 @@ def load_data_from_firebase():
             USDT_TRC20_ADDRESS = pay_cfg["trc20_address"].strip()
         if isinstance(pay_cfg.get("bep20_address"), str) and pay_cfg["bep20_address"].strip():
             USDT_BEP20_ADDRESS = pay_cfg["bep20_address"].strip()
-        if pay_cfg.get("min_deposit") is not None:
+        if pay_cfg.get("min_deposit_trc20") is not None:
+            try:
+                val = float(pay_cfg["min_deposit_trc20"])
+                if val > 0:
+                    MIN_DEPOSIT_TRC20 = round(val, 2)
+            except (TypeError, ValueError):
+                pass
+        elif pay_cfg.get("min_deposit") is not None:
             try:
                 val = float(pay_cfg["min_deposit"])
                 if val > 0:
-                    MIN_DEPOSIT = round(val, 2)
+                    MIN_DEPOSIT_TRC20 = round(val, 2)
+            except (TypeError, ValueError):
+                pass
+        if pay_cfg.get("min_deposit_bep20") is not None:
+            try:
+                val = float(pay_cfg["min_deposit_bep20"])
+                if val > 0:
+                    MIN_DEPOSIT_BEP20 = round(val, 2)
+            except (TypeError, ValueError):
+                pass
+        elif pay_cfg.get("min_deposit") is not None:
+            try:
+                val = float(pay_cfg["min_deposit"])
+                if val > 0:
+                    MIN_DEPOSIT_BEP20 = round(val, 2)
             except (TypeError, ValueError):
                 pass
 
@@ -618,7 +643,8 @@ def save_payment_settings():
     return fb_put("payment_settings", {
         "trc20_address": USDT_TRC20_ADDRESS,
         "bep20_address": USDT_BEP20_ADDRESS,
-        "min_deposit": float(MIN_DEPOSIT)
+        "min_deposit_trc20": float(MIN_DEPOSIT_TRC20),
+        "min_deposit_bep20": float(MIN_DEPOSIT_BEP20),
     })
 
 def save_pending_deposit(dep_id, data):
@@ -919,9 +945,10 @@ def get_region_countries_keyboard(region_key, user_id):
 def get_select_amount_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=3)
-    presets = [amt for amt in [2, 5, 10, 20, 50, 100] if amt >= MIN_DEPOSIT]
+    min_any = get_min_deposit_any()
+    presets = [amt for amt in [2, 5, 10, 20, 50, 100] if amt >= min_any]
     if not presets:
-        presets = [MIN_DEPOSIT]
+        presets = [min_any]
     buttons = [types.InlineKeyboardButton(f"{amt:g} USDT", callback_data=f"amt_{amt:g}") for amt in presets]
     markup.add(*buttons)
     markup.add(
@@ -934,8 +961,8 @@ def get_payment_methods_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton(t["pay_trc20"].format(min_limit=MIN_DEPOSIT), callback_data="order_usdt_trc20"),
-        types.InlineKeyboardButton(t["pay_bep20"].format(min_limit=MIN_DEPOSIT), callback_data="order_usdt_bep20"),
+        types.InlineKeyboardButton(t["pay_trc20"].format(min_limit=MIN_DEPOSIT_TRC20), callback_data="order_usdt_trc20"),
+        types.InlineKeyboardButton(t["pay_bep20"].format(min_limit=MIN_DEPOSIT_BEP20), callback_data="order_usdt_bep20"),
         types.InlineKeyboardButton(t["cancel"], callback_data="dep_cancel")
     )
     return markup
@@ -991,9 +1018,7 @@ def get_admin_panel_keyboard(user_id):
     markup.add(
         types.InlineKeyboardButton("📢 Broadcast Message", callback_data="admin_broadcast_start"),
         types.InlineKeyboardButton("👥 Management (Users & Balance)", callback_data="admin_management"),
-        types.InlineKeyboardButton("🏦 Change TRC20 Address", callback_data="admin_change_trc20"),
-        types.InlineKeyboardButton("🏦 Change BEP20 Address", callback_data="admin_change_bep20"),
-        types.InlineKeyboardButton("💵 Change Min Deposit (USDT)", callback_data="admin_change_min_deposit"),
+        types.InlineKeyboardButton("📁 Address", callback_data="admin_address_folder"),
         types.InlineKeyboardButton("➕ Add New Region (Exact Text)", callback_data="admin_add_region"),
         types.InlineKeyboardButton("✏️ Edit / Delete Regions", callback_data="admin_edit_regions_menu"),
         types.InlineKeyboardButton("➕ Add New Country", callback_data="admin_add_country_region_menu"),
@@ -1004,13 +1029,27 @@ def get_admin_panel_keyboard(user_id):
     )
     return markup
 
-def get_admin_panel_text():
+def get_admin_address_folder_keyboard():
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("🏦 Change TRC20 Address", callback_data="admin_change_trc20"),
+        types.InlineKeyboardButton("🏦 Change BEP20 Address", callback_data="admin_change_bep20"),
+        types.InlineKeyboardButton("💵 Change TRC20 Min USDT", callback_data="admin_change_trc20_min"),
+        types.InlineKeyboardButton("💵 Change BEP20 Min USDT", callback_data="admin_change_bep20_min"),
+        types.InlineKeyboardButton("🛠️ Back to Admin Panel", callback_data="admin_back"),
+    )
+    return markup
+
+def get_admin_address_folder_text():
     return (
-        "🛠️ Welcome to Admin Panel\n\n"
-        f"• TRC20: <code>{USDT_TRC20_ADDRESS}</code>\n"
-        f"• BEP20: <code>{USDT_BEP20_ADDRESS}</code>\n"
-        f"• Min Deposit: <b>${MIN_DEPOSIT:.2f} USDT</b>\n\n"
-        "Choose an option below:"
+        "📁 Address Settings\n"
+        "──────────────────────\n"
+        f"• TRC20 Address: <code>{USDT_TRC20_ADDRESS}</code>\n"
+        f"• TRC20 Min USDT: <b>${MIN_DEPOSIT_TRC20:.2f}</b>\n\n"
+        f"• BEP20 Address: <code>{USDT_BEP20_ADDRESS}</code>\n"
+        f"• BEP20 Min USDT: <b>${MIN_DEPOSIT_BEP20:.2f}</b>\n"
+        "──────────────────────\n"
+        "Select an option below:"
     )
 
 def get_management_keyboard(user_id):
@@ -1137,7 +1176,7 @@ def handle_document_uploads(message):
 
 @bot.message_handler(content_types=['text', 'photo', 'video', 'audio'])
 def handle_all_messages(message):
-    global SUPPORT_USERNAMES, CHANNEL_USERNAME, USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT
+    global SUPPORT_USERNAMES, CHANNEL_USERNAME, USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
     user_id = message.from_user.id
     ensure_user_registered(user_id)
 
@@ -1197,7 +1236,7 @@ def handle_all_messages(message):
     if state == "waiting_for_admin_password" and is_admin(user_id):
         if text.strip() == ADMIN_PASSWORD:
             user_states.pop(user_id, None)
-            bot.send_message(message.chat.id, get_admin_panel_text(), parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, "🛠️ Welcome to Admin Panel\n\nChoose an option below:", reply_markup=get_admin_panel_keyboard(user_id))
         else:
             bot.send_message(message.chat.id, "❌ Incorrect password! Please enter the Admin Panel password again (or send /cancel):")
         return
@@ -1215,7 +1254,7 @@ def handle_all_messages(message):
             message.chat.id,
             f"✅ TRC20 address updated ({status})\n<code>{USDT_TRC20_ADDRESS}</code>",
             parse_mode="HTML",
-            reply_markup=get_admin_panel_keyboard(user_id)
+            reply_markup=get_admin_address_folder_keyboard()
         )
         return
 
@@ -1232,11 +1271,11 @@ def handle_all_messages(message):
             message.chat.id,
             f"✅ BEP20 address updated ({status})\n<code>{USDT_BEP20_ADDRESS}</code>",
             parse_mode="HTML",
-            reply_markup=get_admin_panel_keyboard(user_id)
+            reply_markup=get_admin_address_folder_keyboard()
         )
         return
 
-    if state == "waiting_for_new_min_deposit" and is_admin(user_id):
+    if state == "waiting_for_new_trc20_min" and is_admin(user_id):
         try:
             new_min = float(text.strip())
             if new_min <= 0:
@@ -1244,15 +1283,35 @@ def handle_all_messages(message):
         except ValueError:
             bot.send_message(message.chat.id, "❌ Invalid amount! Enter a positive number (e.g., 2 or 5.5):")
             return
-        MIN_DEPOSIT = round(new_min, 2)
+        MIN_DEPOSIT_TRC20 = round(new_min, 2)
         saved = save_payment_settings()
         user_states.pop(user_id, None)
         status = "saved to Firebase." if saved else "updated in memory (Firebase save failed)."
         bot.send_message(
             message.chat.id,
-            f"✅ Minimum deposit updated to <b>${MIN_DEPOSIT:.2f} USDT</b> ({status})",
+            f"✅ TRC20 minimum deposit updated to <b>${MIN_DEPOSIT_TRC20:.2f} USDT</b> ({status})",
             parse_mode="HTML",
-            reply_markup=get_admin_panel_keyboard(user_id)
+            reply_markup=get_admin_address_folder_keyboard()
+        )
+        return
+
+    if state == "waiting_for_new_bep20_min" and is_admin(user_id):
+        try:
+            new_min = float(text.strip())
+            if new_min <= 0:
+                raise ValueError()
+        except ValueError:
+            bot.send_message(message.chat.id, "❌ Invalid amount! Enter a positive number (e.g., 2 or 5.5):")
+            return
+        MIN_DEPOSIT_BEP20 = round(new_min, 2)
+        saved = save_payment_settings()
+        user_states.pop(user_id, None)
+        status = "saved to Firebase." if saved else "updated in memory (Firebase save failed)."
+        bot.send_message(
+            message.chat.id,
+            f"✅ BEP20 minimum deposit updated to <b>${MIN_DEPOSIT_BEP20:.2f} USDT</b> ({status})",
+            parse_mode="HTML",
+            reply_markup=get_admin_address_folder_keyboard()
         )
         return
 
@@ -1503,7 +1562,7 @@ def handle_all_messages(message):
             save_used_txids()
 
         user_states.pop(user_id, None)
-        dep_amt = user_amounts.get(user_id, MIN_DEPOSIT)
+        dep_amt = user_amounts.get(user_id, get_min_deposit_any())
         dep_id = f"dep_{user_id}_{int(time.time())}"
         dep_data = {
             "user_id": user_id,
@@ -1562,8 +1621,9 @@ def handle_all_messages(message):
     if state == "waiting_for_custom_amount":
         try:
             custom_amount = float(text.strip())
-            if custom_amount < MIN_DEPOSIT:
-                bot.send_message(message.chat.id, t["min_deposit_err"].format(min_limit=MIN_DEPOSIT))
+            min_any = get_min_deposit_any()
+            if custom_amount < min_any:
+                bot.send_message(message.chat.id, t["min_deposit_err"].format(min_limit=min_any))
                 return
             user_amounts[user_id] = custom_amount
             user_states[user_id] = "waiting_for_payment_method"
@@ -1705,11 +1765,33 @@ def handle_inline_clicks(call):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
 
+    # Address folder handlers
+    if call.data == "admin_address_folder":
+        if not is_admin(user_id):
+            return
+        bot.answer_callback_query(call.id, "Address Settings")
+        try:
+            bot.edit_message_text(
+                get_admin_address_folder_text(),
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="HTML",
+                reply_markup=get_admin_address_folder_keyboard()
+            )
+        except Exception:
+            bot.send_message(
+                call.message.chat.id,
+                get_admin_address_folder_text(),
+                parse_mode="HTML",
+                reply_markup=get_admin_address_folder_keyboard()
+            )
+        return
+
     if call.data == "admin_change_trc20":
         if not is_admin(user_id):
             return
         user_states[user_id] = "waiting_for_new_trc20"
-        bot.answer_callback_query(call.id, "Change TRC20")
+        bot.answer_callback_query(call.id, "Change TRC20 Address")
         try:
             bot.edit_message_text(
                 f"🏦 Change USDT (TRC20) Address\n\nCurrent: <code>{USDT_TRC20_ADDRESS}</code>\n\nSend the new TRC20 address (or /cancel):",
@@ -1725,7 +1807,7 @@ def handle_inline_clicks(call):
         if not is_admin(user_id):
             return
         user_states[user_id] = "waiting_for_new_bep20"
-        bot.answer_callback_query(call.id, "Change BEP20")
+        bot.answer_callback_query(call.id, "Change BEP20 Address")
         try:
             bot.edit_message_text(
                 f"🏦 Change USDT (BEP20) Address\n\nCurrent: <code>{USDT_BEP20_ADDRESS}</code>\n\nSend the new BEP20 address (or /cancel):",
@@ -1737,14 +1819,30 @@ def handle_inline_clicks(call):
             pass
         return
 
-    if call.data == "admin_change_min_deposit":
+    if call.data == "admin_change_trc20_min":
         if not is_admin(user_id):
             return
-        user_states[user_id] = "waiting_for_new_min_deposit"
-        bot.answer_callback_query(call.id, "Change Min Deposit")
+        user_states[user_id] = "waiting_for_new_trc20_min"
+        bot.answer_callback_query(call.id, "Change TRC20 Min USDT")
         try:
             bot.edit_message_text(
-                f"💵 Change Minimum Deposit (USDT)\n\nCurrent: <b>${MIN_DEPOSIT:.2f} USDT</b>\n\nSend the new minimum USDT amount (e.g., 5 or 2.5, or /cancel):",
+                f"💵 Change TRC20 Minimum Deposit (USDT)\n\nCurrent: <b>${MIN_DEPOSIT_TRC20:.2f} USDT</b>\n\nSend the new minimum USDT amount for TRC20 (e.g., 2 or 5, or /cancel):",
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
+        return
+
+    if call.data == "admin_change_bep20_min":
+        if not is_admin(user_id):
+            return
+        user_states[user_id] = "waiting_for_new_bep20_min"
+        bot.answer_callback_query(call.id, "Change BEP20 Min USDT")
+        try:
+            bot.edit_message_text(
+                f"💵 Change BEP20 Minimum Deposit (USDT)\n\nCurrent: <b>${MIN_DEPOSIT_BEP20:.2f} USDT</b>\n\nSend the new minimum USDT amount for BEP20 (e.g., 2 or 5, or /cancel):",
                 call.message.chat.id,
                 call.message.message_id,
                 parse_mode="HTML"
@@ -2141,7 +2239,7 @@ def handle_inline_clicks(call):
             save_inventory()
             bot.answer_callback_query(call.id, "Region deleted")
         try:
-            bot.edit_message_text(get_admin_panel_text(), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.edit_message_text("🛠️ Welcome to Admin Panel\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_panel_keyboard(user_id))
         except Exception:
             pass
         return
@@ -2251,7 +2349,7 @@ def handle_inline_clicks(call):
             save_inventory()
             bot.answer_callback_query(call.id, f"Deleted {country_name}")
         try:
-            bot.edit_message_text(get_admin_panel_text(), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.edit_message_text("🛠️ Welcome to Admin Panel\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_panel_keyboard(user_id))
         except Exception:
             pass
         return
@@ -2319,7 +2417,7 @@ def handle_inline_clicks(call):
         if not is_admin(user_id):
             return
         try:
-            bot.edit_message_text(get_admin_panel_text(), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.edit_message_text("🛠️ Welcome to Admin Panel\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_panel_keyboard(user_id))
         except Exception:
             pass
         return
@@ -2341,7 +2439,7 @@ def handle_inline_clicks(call):
         if call.data == "amt_other":
             user_states[user_id] = "waiting_for_custom_amount"
             bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, t["deposit_select_amt"].format(min_limit=MIN_DEPOSIT))
+            bot.send_message(call.message.chat.id, t["deposit_select_amt"].format(min_limit=get_min_deposit_any()))
         else:
             try:
                 selected_val = float(call.data.split("_")[1])
@@ -2355,14 +2453,16 @@ def handle_inline_clicks(call):
         return
 
     elif call.data in ["order_usdt_trc20", "order_usdt_bep20"]:
-        current_amount = user_amounts.get(user_id, MIN_DEPOSIT)
-        if current_amount < MIN_DEPOSIT:
-            bot.answer_callback_query(call.id, t["min_network"].format(min_limit=MIN_DEPOSIT), show_alert=True)
+        is_trc = call.data == "order_usdt_trc20"
+        net_min = MIN_DEPOSIT_TRC20 if is_trc else MIN_DEPOSIT_BEP20
+        current_amount = user_amounts.get(user_id, net_min)
+        if current_amount < net_min:
+            bot.answer_callback_query(call.id, t["min_network"].format(min_limit=net_min), show_alert=True)
             return
         order_id = f"ORD-{random.randint(100000, 999999)}"
         current_time = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-        if call.data == "order_usdt_trc20":
+        if is_trc:
             calculated_val = current_amount * (10.016 / 10.0)
             send_val = f"{calculated_val:.3f} USDT"
             credit_val = f"${current_amount:.2f}"
