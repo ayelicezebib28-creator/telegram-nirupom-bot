@@ -30,8 +30,10 @@ ADMIN_IDS = [9202227543, 6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 MIN_DEPOSIT = 2.00
 
-# True করলে Region বাটনের পাশে [stock] দেখাবে, False করলে হুবহু আপনার লেখা থাকবে
-SHOW_REGION_STOCK = False
+# Button display toggles
+SHOW_REGION_STOCK = True
+SHOW_REGION_PRICE = True
+SHOW_COUNTRY_PRICE = True
 
 # In-memory Database & State Management
 user_amounts = {}
@@ -39,6 +41,7 @@ user_states = {}
 user_balances = {}
 user_purchases = {}
 user_deposits = {}
+user_reg_dates = {}
 pending_deposits = {}
 used_txids = set()
 user_languages = {}
@@ -222,6 +225,93 @@ def get_region_display_text(r_key, r_data, lang_code="en"):
         if fallback:
             return str(fallback).strip()
     return str(r_key).strip()
+
+def get_region_stock_and_price(r_data):
+    total_stock = 0
+    prices = []
+
+    if isinstance(r_data, dict):
+        items = r_data.get("items", {})
+        if isinstance(items, dict):
+            for c_data in items.values():
+                if not isinstance(c_data, dict):
+                    continue
+                zip_list = c_data.get("zip_files", [])
+                zip_cnt = sum(
+                    len(zf.get("extracted_files", []))
+                    for zf in zip_list
+                    if isinstance(zf, dict)
+                )
+                acc_cnt = len(c_data.get("accounts", [])) if isinstance(c_data.get("accounts"), list) else 0
+                total_stock += acc_cnt + zip_cnt
+
+                try:
+                    price_val = float(c_data.get("price", 0.0))
+                    prices.append(price_val)
+                except (TypeError, ValueError):
+                    pass
+
+    if not prices:
+        price_label = "$0.00"
+    else:
+        min_p = min(prices)
+        max_p = max(prices)
+        price_label = f"${min_p:.2f}" if abs(min_p - max_p) < 1e-9 else f"${min_p:.2f}-${max_p:.2f}"
+
+    return total_stock, price_label
+
+def get_user_purchase_stats(user_id):
+    purchases = user_purchases.get(user_id, [])
+    total_qty = 0
+    total_amount = 0.0
+    if isinstance(purchases, list):
+        for p in purchases:
+            if isinstance(p, dict):
+                total_qty += int(p.get("qty", 1))
+                try:
+                    total_amount += float(p.get("amount", 0.0))
+                except (TypeError, ValueError):
+                    pass
+    return total_qty, round(total_amount, 2)
+
+def get_account_text(user, user_id, lang_code="en"):
+    reg_date = user_reg_dates.get(user_id)
+    if not reg_date:
+        reg_date = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        user_reg_dates[user_id] = reg_date
+
+    username = f"@{user.username}" if getattr(user, "username", None) else ("无" if lang_code == "zh" else "N/A")
+    full_name = getattr(user, "first_name", "") or ""
+    if getattr(user, "last_name", None):
+        full_name = f"{full_name} {user.last_name}".strip()
+    if not full_name:
+        full_name = "User"
+
+    balance_val = float(user_balances.get(user_id, 0.00))
+    total_qty, total_amount = get_user_purchase_stats(user_id)
+
+    if lang_code == "zh":
+        return (
+            f"👤 个人中心\n"
+            f"├─ TG ID: {user.id}\n"
+            f"├─ 用户名: {username}\n"
+            f"├─ 姓名: {full_name}\n"
+            f"└─ 注册时间: {reg_date}\n\n"
+            f"├─ 购买总数: {total_qty}\n"
+            f"├─ 消费总额: {total_amount:.2f} USDT\n"
+            f"└─ 当前余额: {balance_val:.2f} USDT"
+        )
+
+    return (
+        f"👤 Personal Center\n"
+        f"├─ TG ID: {user.id}\n"
+        f"├─ Username: {username}\n"
+        f"├─ Name: {full_name}\n"
+        f"└─ Registration date: {reg_date}\n\n"
+        f"├─ Total quantity: {total_qty}\n"
+        f"├─ Total amount: {total_amount:.2f} USDT\n"
+        f"└─ Balance: {balance_val:.2f} USDT"
+    )
 # ----------------------------------------------------------------------
 
 # ----------------- FLASK WEB SERVER & WEBHOOK ROUTE -----------------
@@ -348,7 +438,6 @@ def normalize_inventory_structure(inv):
     if not isinstance(inv, dict):
         return {"Regions": make_default_regions_copy()}
 
-    # Migrate legacy Countries -> Regions.reg_asia
     if "Regions" not in inv and "Countries" in inv and isinstance(inv["Countries"], dict):
         legacy_items = inv["Countries"].get("items", {})
         regions = make_default_regions_copy()
@@ -420,7 +509,7 @@ def fb_delete(path):
     return False
 
 def load_data_from_firebase():
-    global user_balances, user_purchases, user_deposits, user_languages, all_users
+    global user_balances, user_purchases, user_deposits, user_reg_dates, user_languages, all_users
     global product_inventory, support_admin_username, pending_deposits, used_txids
 
     b = fb_get("user_balances")
@@ -434,6 +523,10 @@ def load_data_from_firebase():
     d = fb_get("user_deposits")
     if d and isinstance(d, dict):
         user_deposits = {int(k): v for k, v in d.items() if v is not None}
+
+    r = fb_get("user_reg_dates")
+    if r and isinstance(r, dict):
+        user_reg_dates = {int(k): str(v) for k, v in r.items() if v is not None}
 
     l = fb_get("user_languages")
     if l and isinstance(l, dict):
@@ -472,6 +565,8 @@ def ensure_user_registered(user_id):
         user_purchases[user_id] = []
     if user_id not in user_deposits:
         user_deposits[user_id] = []
+    if user_id not in user_reg_dates or not user_reg_dates[user_id]:
+        user_reg_dates[user_id] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     if is_new:
         save_user_data(user_id)
 
@@ -479,6 +574,7 @@ def save_user_data(user_id):
     fb_put(f"user_balances/{user_id}", user_balances.get(user_id, 0.0))
     fb_put(f"user_purchases/{user_id}", user_purchases.get(user_id, []))
     fb_put(f"user_deposits/{user_id}", user_deposits.get(user_id, []))
+    fb_put(f"user_reg_dates/{user_id}", user_reg_dates.get(user_id, ""))
     fb_put(f"user_languages/{user_id}", user_languages.get(user_id, "en"))
     fb_put(f"all_users/{user_id}", True)
 
@@ -698,22 +794,24 @@ def get_products_regions_keyboard(user_id):
     t = LANG[lang_code]
     markup = types.InlineKeyboardMarkup(row_width=1)
     regions = get_regions_dict(create_if_missing=False)
+
     for r_key, r_data in regions.items():
         if not isinstance(r_data, dict):
             continue
         label = get_region_display_text(r_key, r_data, lang_code)
-        if SHOW_REGION_STOCK:
-            items = r_data.get("items", {})
-            total_stock = 0
-            if isinstance(items, dict):
-                for c_data in items.values():
-                    if isinstance(c_data, dict):
-                        zip_cnt = sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict))
-                        total_stock += len(c_data.get("accounts", [])) + zip_cnt
+        total_stock, price_label = get_region_stock_and_price(r_data)
+
+        if SHOW_REGION_STOCK and SHOW_REGION_PRICE:
+            btn_text = f"{label} [{total_stock}] | {price_label}"
+        elif SHOW_REGION_STOCK:
             btn_text = f"{label} [{total_stock}]"
+        elif SHOW_REGION_PRICE:
+            btn_text = f"{label} | {price_label}"
         else:
             btn_text = label
+
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_region_{r_key}"))
+
     markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
     return markup
 
@@ -722,6 +820,7 @@ def get_region_countries_keyboard(region_key, user_id):
     t = LANG[lang_code]
     markup = types.InlineKeyboardMarkup(row_width=1)
     items = get_region_items(region_key, create_if_missing=False)
+
     for country, data in items.items():
         if not isinstance(data, dict):
             continue
@@ -729,10 +828,28 @@ def get_region_countries_keyboard(region_key, user_id):
         raw_name = data.get("names", {}).get(lang_code, country) if isinstance(data.get("names"), dict) else country
         clean_name = format_country_display_name(country, raw_name, lang_code)
         flag = get_country_flag(country, c_code)
-        zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in data.get("zip_files", []) if isinstance(zf, dict))
-        total_stock = len(data.get("accounts", [])) + zip_stock_count
-        btn_text = f"{flag} {clean_name} ({c_code}) [{total_stock}]"
+
+        zip_stock_count = sum(
+            len(zf.get("extracted_files", []))
+            for zf in data.get("zip_files", [])
+            if isinstance(zf, dict)
+        )
+        acc_count = len(data.get("accounts", [])) if isinstance(data.get("accounts"), list) else 0
+        total_stock = acc_count + zip_stock_count
+
+        try:
+            price_val = float(data.get("price", 0.0))
+        except (TypeError, ValueError):
+            price_val = 0.0
+
+        code_part = f" ({c_code})" if c_code else ""
+        if SHOW_COUNTRY_PRICE:
+            btn_text = f"{flag} {clean_name}{code_part} [{total_stock}] | ${price_val:.2f}"
+        else:
+            btn_text = f"{flag} {clean_name}{code_part} [{total_stock}]"
+
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{region_key}__{country}"))
+
     markup.add(types.InlineKeyboardButton(t["back"], callback_data="back_to_products_menu"))
     markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
     return markup
@@ -787,9 +904,15 @@ def get_quantity_keyboard(region_key, item_key, user_id):
 
 def get_account_keyboard(user_id):
     lang_code = get_lang(user_id)
-    t = LANG[lang_code]
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    recharge_txt = "💳 充值" if lang_code == "zh" else "💳 Recharge"
+    bills_txt = "🧾 我的账单" if lang_code == "zh" else "🧾 My Bills"
+    main_txt = LANG[lang_code]["main_menu"]
+    markup.add(
+        types.InlineKeyboardButton(recharge_txt, callback_data="btn_deposit_open"),
+        types.InlineKeyboardButton(bills_txt, callback_data="user_my_bills"),
+    )
+    markup.add(types.InlineKeyboardButton(main_txt, callback_data="go_main_menu"))
     return markup
 
 def get_language_keyboard(user_id):
@@ -984,12 +1107,7 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, t["deposit"], reply_markup=get_select_amount_keyboard(user_id))
             return
         elif is_account:
-            user = message.from_user
-            no_user_str = "无" if lang_code == "zh" else "N/A"
-            username = f"@{user.username}" if user.username else no_user_str
-            balance_val = user_balances.get(user_id, 0.00)
-            purchased_total = len(user_purchases.get(user_id, []))
-            account_text = t["account"].format(user_id=user.id, username=username, balance=balance_val, purchased_total=purchased_total)
+            account_text = get_account_text(message.from_user, user_id, lang_code)
             bot.send_message(message.chat.id, account_text, reply_markup=get_account_keyboard(user_id))
             return
         elif is_support:
@@ -1333,7 +1451,10 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
         bot.send_message(chat_id, t["product_not_found"])
         return
 
-    price_per_unit = c_data.get("price", 1.00)
+    try:
+        price_per_unit = float(c_data.get("price", 1.00))
+    except (TypeError, ValueError):
+        price_per_unit = 1.00
     zip_list = c_data.get("zip_files", [])
     accounts_list = c_data.get("accounts", [])
 
@@ -1386,7 +1507,12 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
 
                 user_balances[user_id] = round(user_balances.get(user_id, 0.0) - price_per_unit, 2)
                 purchase_text = f"Bought {found_region}/{clean_en_name} (ZIP) for ${price_per_unit:.2f}"
-                user_purchases.setdefault(user_id, []).append({"text": purchase_text, "timestamp": time.time()})
+                user_purchases.setdefault(user_id, []).append({
+                    "text": purchase_text,
+                    "qty": 1,
+                    "amount": round(float(price_per_unit), 2),
+                    "timestamp": time.time()
+                })
                 delivered_count += 1
 
                 file_short_name = os.path.basename(target_file_name)
@@ -1407,7 +1533,12 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
 
                 user_balances[user_id] = round(user_balances.get(user_id, 0.0) - price_per_unit, 2)
                 purchase_text = f"Bought {found_region}/{clean_en_name}: {acc_num} for ${price_per_unit:.2f}"
-                user_purchases.setdefault(user_id, []).append({"text": purchase_text, "timestamp": time.time()})
+                user_purchases.setdefault(user_id, []).append({
+                    "text": purchase_text,
+                    "qty": 1,
+                    "amount": round(float(price_per_unit), 2),
+                    "timestamp": time.time()
+                })
                 delivered_count += 1
 
                 success_text = t["deliver_acc_text"].format(
@@ -1650,14 +1781,30 @@ def handle_inline_clicks(call):
             pass
         return
 
+    if call.data == "user_my_bills":
+        bot.answer_callback_query(call.id)
+        purchases = user_purchases.get(user_id, [])
+        deposits = user_deposits.get(user_id, [])
+        p_lines = [p.get("text", "") if isinstance(p, dict) else str(p) for p in purchases[-10:]]
+        d_lines = [d.get("text", "") if isinstance(d, dict) else str(d) for d in deposits[-10:]]
+        p_block = "\n".join(p_lines) if p_lines else ("暂无购买记录" if lang_code == "zh" else "No purchases yet.")
+        d_block = "\n".join(d_lines) if d_lines else ("暂无充值记录" if lang_code == "zh" else "No deposits yet.")
+        bills_text = (
+            (f"🧾 我的账单\n\n📦 最近购买：\n{p_block}\n\n💰 最近充值：\n{d_block}")
+            if lang_code == "zh"
+            else (f"🧾 My Bills\n\n📦 Recent Purchases:\n{p_block}\n\n💰 Recent Deposits:\n{d_block}")
+        )
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        markup.add(types.InlineKeyboardButton(t["back"], callback_data="back_to_account"))
+        try:
+            bot.edit_message_text(bills_text, call.message.chat.id, call.message.message_id, reply_markup=markup)
+        except Exception:
+            bot.send_message(call.message.chat.id, bills_text, reply_markup=markup)
+        return
+
     if call.data == "back_to_account":
         bot.answer_callback_query(call.id)
-        user = call.from_user
-        no_user_str = "无" if lang_code == "zh" else "N/A"
-        username = f"@{user.username}" if user.username else no_user_str
-        balance_val = user_balances.get(user_id, 0.00)
-        purchased_total = len(user_purchases.get(user_id, []))
-        account_text = t["account"].format(user_id=user.id, username=username, balance=balance_val, purchased_total=purchased_total)
+        account_text = get_account_text(call.from_user, user_id, lang_code)
         try:
             bot.edit_message_text(account_text, call.message.chat.id, call.message.message_id, reply_markup=get_account_keyboard(user_id))
         except Exception:
@@ -1687,7 +1834,10 @@ def handle_inline_clicks(call):
         region_key, country = rest.split("__", 1)
         items = get_region_items(region_key, create_if_missing=False)
         c_data = items.get(country, {}) if isinstance(items.get(country), dict) else {}
-        price = c_data.get("price", 1.00)
+        try:
+            price = float(c_data.get("price", 1.00))
+        except (TypeError, ValueError):
+            price = 1.00
         c_code = c_data.get("code", "")
         flag = get_country_flag(country, c_code)
         raw_c_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
@@ -1879,7 +2029,7 @@ def handle_inline_clicks(call):
         region_key, country_name = rest.split("__", 1)
         user_states[user_id] = f"waiting_for_edit_price_{region_key}__{country_name}"
         items = get_region_items(region_key, create_if_missing=False)
-        current_price = items.get(country_name, {}).get("price", 1.00)
+        current_price = float(items.get(country_name, {}).get("price", 1.00))
         bot.answer_callback_query(call.id, country_name)
         try:
             bot.edit_message_text(f"💵 Edit Price for {country_name}\nCurrent: ${current_price:.2f}\nSend new price:", call.message.chat.id, call.message.message_id)
