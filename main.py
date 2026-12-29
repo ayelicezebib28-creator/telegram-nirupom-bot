@@ -1019,13 +1019,31 @@ def get_admin_panel_keyboard(user_id):
         types.InlineKeyboardButton("📢 Broadcast Message", callback_data="admin_broadcast_start"),
         types.InlineKeyboardButton("👥 Management (Users & Balance)", callback_data="admin_management"),
         types.InlineKeyboardButton("📁 Address", callback_data="admin_address_folder"),
-        types.InlineKeyboardButton("➕ Add New Region (Exact Text)", callback_data="admin_add_region"),
-        types.InlineKeyboardButton("✏️ Edit / Delete Regions", callback_data="admin_edit_regions_menu"),
-        types.InlineKeyboardButton("➕ Add New Country", callback_data="admin_add_country_region_menu"),
+        types.InlineKeyboardButton("📁 Region", callback_data="admin_region_folder"),
+        types.InlineKeyboardButton("📁 Country", callback_data="admin_country_folder"),
         types.InlineKeyboardButton("🗂️ Add Zip File Stock", callback_data="admin_add_zip_region_menu"),
-        types.InlineKeyboardButton("✏️ Edit / Delete Countries", callback_data="admin_edit_countries_region_menu"),
         types.InlineKeyboardButton("📞 Change Support Username", callback_data="admin_change_support"),
         types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu")
+    )
+    return markup
+
+def get_admin_region_folder_keyboard(user_id):
+    t = LANG[get_lang(user_id)]
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("➕ Add New Region [Exact Text]", callback_data="admin_add_region"),
+        types.InlineKeyboardButton("✏️ Edit / Delete Region", callback_data="admin_edit_regions_menu"),
+        types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
+    )
+    return markup
+
+def get_admin_country_folder_keyboard(user_id):
+    t = LANG[get_lang(user_id)]
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("➕ Add New Country", callback_data="admin_add_country_region_menu"),
+        types.InlineKeyboardButton("✏️ Edit / Delete Countries", callback_data="admin_edit_countries_region_menu"),
+        types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
     )
     return markup
 
@@ -1398,7 +1416,7 @@ def handle_all_messages(message):
         }
         save_inventory()
         user_states.pop(user_id, None)
-        bot.send_message(message.chat.id, f"✅ Region added with exact text:\n{raw_title}", reply_markup=get_admin_panel_keyboard(user_id))
+        bot.send_message(message.chat.id, f"✅ Region added with exact text:\n{raw_title}", reply_markup=get_admin_region_folder_keyboard(user_id))
         return
 
     # Rename Region with EXACT raw text
@@ -1414,9 +1432,9 @@ def handle_all_messages(message):
             regions[r_key]["label_en"] = raw_title
             regions[r_key]["label_zh"] = raw_title
             save_inventory()
-            bot.send_message(message.chat.id, f"✅ Updated exact text to:\n{raw_title}", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, f"✅ Updated exact text to:\n{raw_title}", reply_markup=get_admin_region_folder_keyboard(user_id))
         else:
-            bot.send_message(message.chat.id, "❌ Region not found.", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, "❌ Region not found.", reply_markup=get_admin_region_folder_keyboard(user_id))
         user_states.pop(user_id, None)
         return
 
@@ -1454,7 +1472,7 @@ def handle_all_messages(message):
             }
             save_inventory()
             flag = get_country_flag(c_name, c_code)
-            bot.send_message(message.chat.id, f"✅ Country {flag} {c_name} ({c_code}) added successfully!", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, f"✅ Country {flag} {c_name} ({c_code}) added successfully!", reply_markup=get_admin_country_folder_keyboard(user_id))
         user_states.pop(user_id, None)
         return
 
@@ -1469,7 +1487,7 @@ def handle_all_messages(message):
             if country_name in items and isinstance(items[country_name], dict):
                 items[country_name]["price"] = new_price
                 save_inventory()
-                bot.send_message(message.chat.id, f"✅ Price for {country_name} updated to ${new_price:.2f}!", reply_markup=get_admin_panel_keyboard(user_id))
+                bot.send_message(message.chat.id, f"✅ Price for {country_name} updated to ${new_price:.2f}!", reply_markup=get_admin_country_folder_keyboard(user_id))
             else:
                 bot.send_message(message.chat.id, "❌ Country not found.")
         except ValueError:
@@ -1491,7 +1509,7 @@ def handle_all_messages(message):
                 names["en"] = new_country
                 names["zh"] = format_country_display_name(new_country, new_country, "zh")
             save_inventory()
-            bot.send_message(message.chat.id, f"✅ Renamed {old_country} → {new_country}!", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, f"✅ Renamed {old_country} → {new_country}!", reply_markup=get_admin_country_folder_keyboard(user_id))
         else:
             bot.send_message(message.chat.id, "❌ Country not found.")
         user_states.pop(user_id, None)
@@ -1764,6 +1782,37 @@ def handle_inline_clicks(call):
 
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
+
+    # Region & Country folder handlers
+    if call.data == "admin_region_folder":
+        if not is_admin(user_id):
+            return
+        bot.answer_callback_query(call.id, "Region Folder")
+        try:
+            bot.edit_message_text(
+                "📁 Region Settings\n\nChoose an option below:",
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=get_admin_region_folder_keyboard(user_id)
+            )
+        except Exception:
+            pass
+        return
+
+    if call.data == "admin_country_folder":
+        if not is_admin(user_id):
+            return
+        bot.answer_callback_query(call.id, "Country Folder")
+        try:
+            bot.edit_message_text(
+                "📁 Country Settings\n\nChoose an option below:",
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=get_admin_country_folder_keyboard(user_id)
+            )
+        except Exception:
+            pass
+        return
 
     # Address folder handlers
     if call.data == "admin_address_folder":
@@ -2209,7 +2258,7 @@ def handle_inline_clicks(call):
                 types.InlineKeyboardButton(f"✏️ Rename: {title}", callback_data=f"admin_rename_region_{r_key}"),
                 types.InlineKeyboardButton(f"❌ Delete: {title}", callback_data=f"admin_delete_region_{r_key}")
             )
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
+        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_region_folder"))
         bot.answer_callback_query(call.id, "Edit Regions")
         try:
             bot.edit_message_text("🌐 Manage Regions:", call.message.chat.id, call.message.message_id, reply_markup=markup)
@@ -2239,7 +2288,7 @@ def handle_inline_clicks(call):
             save_inventory()
             bot.answer_callback_query(call.id, "Region deleted")
         try:
-            bot.edit_message_text("🛠️ Welcome to Admin Panel\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_panel_keyboard(user_id))
+            bot.edit_message_text("📁 Region Settings\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_region_folder_keyboard(user_id))
         except Exception:
             pass
         return
@@ -2251,7 +2300,7 @@ def handle_inline_clicks(call):
         for r_key, r_data in get_regions_dict(create_if_missing=False).items():
             title = get_region_display_text(r_key, r_data, "en")
             markup.add(types.InlineKeyboardButton(f"➕ Add to {title}", callback_data=f"admin_add_country_in_{r_key}"))
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
+        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_country_folder"))
         bot.answer_callback_query(call.id, "Select Region")
         try:
             bot.edit_message_text("Select Region to add a new country:", call.message.chat.id, call.message.message_id, reply_markup=markup)
@@ -2279,7 +2328,7 @@ def handle_inline_clicks(call):
         for r_key, r_data in get_regions_dict(create_if_missing=False).items():
             title = get_region_display_text(r_key, r_data, "en")
             markup.add(types.InlineKeyboardButton(f"📁 {title}", callback_data=f"admin_edit_countries_in_{r_key}"))
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
+        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_country_folder"))
         bot.answer_callback_query(call.id, "Select Region")
         try:
             bot.edit_message_text("Select Region to edit/delete countries:", call.message.chat.id, call.message.message_id, reply_markup=markup)
@@ -2349,7 +2398,7 @@ def handle_inline_clicks(call):
             save_inventory()
             bot.answer_callback_query(call.id, f"Deleted {country_name}")
         try:
-            bot.edit_message_text("🛠️ Welcome to Admin Panel\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_panel_keyboard(user_id))
+            bot.edit_message_text("📁 Country Settings\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_country_folder_keyboard(user_id))
         except Exception:
             pass
         return
