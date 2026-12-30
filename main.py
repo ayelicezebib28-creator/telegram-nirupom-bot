@@ -1,17 +1,21 @@
+import atexit
 import base64
 import copy
 import io
 import os
+import queue
 import random
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pyzipper
 import requests
 import telebot
 from flask import Flask, request
+from requests.adapters import HTTPAdapter
 from telebot import types
 
 # Load credentials strictly from Environment Variables (Safe for GitHub)
@@ -30,6 +34,52 @@ FIREBASE_URL = FIREBASE_URL.rstrip("/")
 
 bot = telebot.TeleBot(TOKEN, threaded=False)
 state_lock = threading.Lock()
+
+# Super-fast async worker pool for webhook updates & broadcasts
+UPDATE_WORKERS = int(os.environ.get("BOT_WORKERS", "16"))
+update_executor = ThreadPoolExecutor(max_workers=UPDATE_WORKERS, thread_name_prefix="tg_worker")
+
+# HTTP session with connection pooling for Firebase & Telegram
+http_session = requests.Session()
+_adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64, max_retries=1)
+http_session.mount("https://", _adapter)
+http_session.mount("http://", _adapter)
+
+# Background non-blocking Firebase write queue
+_fb_write_queue = queue.Queue(maxsize=5000)
+_fb_stop_event = threading.Event()
+
+
+def _fb_writer_loop():
+    while not _fb_stop_event.is_set() or not _fb_write_queue.empty():
+        try:
+            op, path, data = _fb_write_queue.get(timeout=0.25)
+        except queue.Empty:
+            continue
+        try:
+            if op == "put":
+                http_session.put(f"{FIREBASE_URL}/{path}.json", json=data, timeout=12)
+            elif op == "delete":
+                http_session.delete(f"{FIREBASE_URL}/{path}.json", timeout=10)
+        except Exception as e:
+            print(f"Firebase Async {op.upper()} Error ({path}): {e}")
+        finally:
+            _fb_write_queue.task_done()
+
+
+_fb_writer_thread = threading.Thread(target=_fb_writer_loop, name="fb_writer", daemon=True)
+_fb_writer_thread.start()
+
+
+def _flush_fb_queue():
+    _fb_stop_event.set()
+    try:
+        _fb_write_queue.join()
+    except Exception:
+        pass
+
+
+atexit.register(_flush_fb_queue)
 
 # Support Usernames, Channel & Admin IDs
 SUPPORT_USERNAMES = ["@yanzu555888", "@btc88oo"]
@@ -59,16 +109,36 @@ user_languages = {}
 all_users = set()
 temp_admin_data = {}
 
+# Short-lived UI stats cache (TTL in seconds)
+_stats_cache = {"ts": 0.0, "data": {}}
+STATS_CACHE_TTL = 1.5
+
+REGION_COLOR_BADGES = {
+    "reg_asia": "🔴",
+    "reg_europe": "🔵",
+    "reg_africa": "🟢",
+    "reg_america": "🟡",
+    "reg_oceania": "🟣",
+}
+
+
+def stock_badge(stock_count):
+    if stock_count <= 0:
+        return "🔴"
+    if stock_count < 10:
+        return "🟡"
+    return "🟢"
+
 
 def get_min_deposit_any():
     return min(MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20)
 
 
 def format_support_channel_block(lang_code="en"):
-    support_lines = "\n".join(f"Support: {u}" for u in SUPPORT_USERNAMES)
+    support_lines = "\n".join(f"🎧 Support: <code>{u}</code>" for u in SUPPORT_USERNAMES)
     if lang_code == "zh":
-        return f"{support_lines}\n频道: {CHANNEL_USERNAME}"
-    return f"{support_lines}\nchannel: {CHANNEL_USERNAME}"
+        return f"{support_lines}\n📣 频道: <code>{CHANNEL_USERNAME}</code>"
+    return f"{support_lines}\n📣 Channel: <code>{CHANNEL_USERNAME}</code>"
 
 
 # ----------------- COUNTRY FLAG, CHINESE NAME & REGION HELPER -----------------
@@ -349,17 +419,29 @@ def detect_region_for_country(country_name, country_code="", fallback_region="re
 
 
 def get_region_display_text(r_key, r_data, lang_code="en"):
+    badge = REGION_COLOR_BADGES.get(r_key, "🌈")
+    title = ""
     if isinstance(r_data, dict):
         custom_title = (r_data.get("title") or "").strip()
         if custom_title:
-            return custom_title
-        fallback = r_data.get("label_zh" if lang_code == "zh" else "label_en")
-        if fallback:
-            return str(fallback).strip()
-    return str(r_key).strip()
+            title = custom_title
+        else:
+            fallback = r_data.get("label_zh" if lang_code == "zh" else "label_en")
+            if fallback:
+                title = str(fallback).strip()
+    if not title:
+        title = str(r_key).strip()
+    if title.startswith(("🔴", "🔵", "🟢", "🟡", "🟣", "🌈")):
+        return title
+    return f"{badge} {title}"
 
 
-def get_region_stock_and_price(r_data):
+def get_region_stock_and_price(r_key, r_data):
+    now = time.monotonic()
+    cache_key = f"{r_key}"
+    if now - _stats_cache["ts"] < STATS_CACHE_TTL and cache_key in _stats_cache["data"]:
+        return _stats_cache["data"][cache_key]
+
     total_stock = 0
     prices = []
 
@@ -391,7 +473,15 @@ def get_region_stock_and_price(r_data):
         max_p = max(prices)
         price_label = f"${min_p:.2f}" if abs(min_p - max_p) < 1e-9 else f"${min_p:.2f}-${max_p:.2f}"
 
-    return total_stock, price_label
+    result = (total_stock, price_label)
+    _stats_cache["data"][cache_key] = result
+    _stats_cache["ts"] = now
+    return result
+
+
+def invalidate_stats_cache():
+    _stats_cache["ts"] = 0.0
+    _stats_cache["data"].clear()
 
 
 def get_user_purchase_stats(user_id):
@@ -427,25 +517,29 @@ def get_account_text(user, user_id, lang_code="en"):
 
     if lang_code == "zh":
         return (
-            f"👤 个人中心\n"
-            f"├─ TG ID: {user.id}\n"
-            f"├─ 用户名: {username}\n"
-            f"├─ 姓名: {full_name}\n"
-            f"└─ 注册时间: {reg_date}\n\n"
-            f"├─ 购买总数: {total_qty}\n"
-            f"├─ 消费总额: {total_amount:.2f} USDT\n"
-            f"└─ 当前余额: {balance_val:.2f} USDT"
+            f"🌈✨ <b>个人中心</b> ✨🌈\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"🆔 TG ID: <code>{user.id}</code>\n"
+            f"👤 用户名: <b>{username}</b>\n"
+            f"📛 姓名: <b>{full_name}</b>\n"
+            f"🕒 注册时间: <code>{reg_date}</code>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📦 购买总数: <b>{total_qty}</b>\n"
+            f"💸 消费总额: <b>{total_amount:.2f} USDT</b>\n"
+            f"💎 当前余额: <b>{balance_val:.2f} USDT</b>"
         )
 
     return (
-        f"👤 Personal Center\n"
-        f"├─ TG ID: {user.id}\n"
-        f"├─ Username: {username}\n"
-        f"├─ Name: {full_name}\n"
-        f"└─ Registration date: {reg_date}\n\n"
-        f"├─ Total quantity: {total_qty}\n"
-        f"├─ Total amount: {total_amount:.2f} USDT\n"
-        f"└─ Balance: {balance_val:.2f} USDT"
+        f"🌈✨ <b>Personal Center</b> ✨🌈\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 TG ID: <code>{user.id}</code>\n"
+        f"👤 Username: <b>{username}</b>\n"
+        f"📛 Name: <b>{full_name}</b>\n"
+        f"🕒 Registered: <code>{reg_date}</code>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📦 Total Qty: <b>{total_qty}</b>\n"
+        f"💸 Total Spent: <b>{total_amount:.2f} USDT</b>\n"
+        f"💎 Balance: <b>{balance_val:.2f} USDT</b>"
     )
 
 
@@ -455,7 +549,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def home():
-    return "Telegram Bot is Running via Webhook!"
+    return "⚡ Colorful Super-Fast Telegram Bot Running!"
 
 
 @app.route(f"/{WEBHOOK_SECRET}", methods=["POST"])
@@ -465,17 +559,24 @@ def webhook():
             return "", 403
     if request.headers.get("content-type") == "application/json":
         json_string = request.get_data().decode("utf-8")
-        update = telebot.types.Update.de_json(json_string)
-        bot.process_new_updates([update])
+        update_executor.submit(_process_update_async, json_string)
         return "", 200
     return "", 403
+
+
+def _process_update_async(json_string):
+    try:
+        update = telebot.types.Update.de_json(json_string)
+        bot.process_new_updates([update])
+    except Exception as e:
+        print(f"Async update error: {e}")
 
 
 # --------------------------------------------------------------------------
 
 DEFAULT_REGIONS = {
     "reg_asia": {
-        "title": "🌐⚡ Asian countries ⚡ Direct login + agreement",
+        "title": "🔴⚡ Asian Countries ⚡ Direct Login + Agreement",
         "label_en": "Asian countries",
         "label_zh": "亚洲国家",
         "subtitle": "Direct login + agreement",
@@ -487,21 +588,21 @@ DEFAULT_REGIONS = {
         },
     },
     "reg_europe": {
-        "title": "🌐⚡ European countries ⚡ Direct login + agreement",
+        "title": "🔵⚡ European Countries ⚡ Direct Login + Agreement",
         "label_en": "European countries",
         "label_zh": "欧洲国家",
         "subtitle": "Direct login + agreement",
         "items": {},
     },
     "reg_africa": {
-        "title": "🌐⚡ African countries ⚡ Direct login + agreement",
+        "title": "🟢⚡ African Countries ⚡ Direct Login + Agreement",
         "label_en": "African countries",
         "label_zh": "非洲国家",
         "subtitle": "Direct login + agreement",
         "items": {},
     },
     "reg_america": {
-        "title": "🌐⚡ American Countries ⚡ Direct Login + Agreement",
+        "title": "🟡⚡ American Countries ⚡ Direct Login + Agreement",
         "label_en": "American Countries",
         "label_zh": "美洲国家",
         "subtitle": "Direct Login + Agreement",
@@ -511,7 +612,7 @@ DEFAULT_REGIONS = {
         },
     },
     "reg_oceania": {
-        "title": "🌐⚡ Oceania countries ⚡ Direct login + agreement",
+        "title": "🟣⚡ Oceania Countries ⚡ Direct Login + Agreement",
         "label_en": "Oceania countries",
         "label_zh": "大洋洲国家",
         "subtitle": "Direct login + agreement",
@@ -623,6 +724,7 @@ def reorganize_inventory_by_region(inv):
                         dst.setdefault("zip_files", []).extend(src_obj.get("zip_files", []))
                 moved.append((c_key, r_key, target_region))
 
+    invalidate_stats_cache()
     if moved:
         print(f"Auto-reorganized countries across regions: {moved}")
     return inv
@@ -679,7 +781,7 @@ def normalize_inventory_structure(inv):
 # ----------------- FIREBASE HELPER FUNCTIONS -----------------
 def fb_get(path):
     try:
-        response = requests.get(f"{FIREBASE_URL}/{path}.json", timeout=15)
+        response = http_session.get(f"{FIREBASE_URL}/{path}.json", timeout=12)
         if response.status_code == 200:
             return response.json()
     except Exception as e:
@@ -687,24 +789,34 @@ def fb_get(path):
     return None
 
 
-def fb_put(path, data):
+def fb_put(path, data, sync=False):
+    if sync:
+        try:
+            response = http_session.put(f"{FIREBASE_URL}/{path}.json", json=data, timeout=15)
+            return response.status_code == 200
+        except Exception as e:
+            print(f"Firebase PUT Error ({path}): {e}")
+            return False
     try:
-        response = requests.put(f"{FIREBASE_URL}/{path}.json", json=data, timeout=20)
-        if response.status_code != 200:
-            print(f"Firebase PUT Failed ({path}): {response.status_code} - {response.text}")
-        return response.status_code == 200
-    except Exception as e:
-        print(f"Firebase PUT Error ({path}): {e}")
-    return False
+        _fb_write_queue.put_nowait(("put", path, copy.deepcopy(data)))
+        return True
+    except queue.Full:
+        return fb_put(path, data, sync=True)
 
 
-def fb_delete(path):
+def fb_delete(path, sync=False):
+    if sync:
+        try:
+            response = http_session.delete(f"{FIREBASE_URL}/{path}.json", timeout=12)
+            return response.status_code == 200
+        except Exception as e:
+            print(f"Firebase DELETE Error ({path}): {e}")
+            return False
     try:
-        response = requests.delete(f"{FIREBASE_URL}/{path}.json", timeout=15)
-        return response.status_code == 200
-    except Exception as e:
-        print(f"Firebase DELETE Error ({path}): {e}")
-    return False
+        _fb_write_queue.put_nowait(("delete", path, None))
+        return True
+    except queue.Full:
+        return fb_delete(path, sync=True)
 
 
 def load_data_from_firebase():
@@ -764,34 +876,15 @@ def load_data_from_firebase():
             USDT_TRC20_ADDRESS = pay_cfg["trc20_address"].strip()
         if isinstance(pay_cfg.get("bep20_address"), str) and pay_cfg["bep20_address"].strip():
             USDT_BEP20_ADDRESS = pay_cfg["bep20_address"].strip()
-        if pay_cfg.get("min_deposit_trc20") is not None:
-            try:
-                val = float(pay_cfg["min_deposit_trc20"])
-                if val > 0:
-                    MIN_DEPOSIT_TRC20 = round(val, 2)
-            except (TypeError, ValueError):
-                pass
-        elif pay_cfg.get("min_deposit") is not None:
-            try:
-                val = float(pay_cfg["min_deposit"])
-                if val > 0:
-                    MIN_DEPOSIT_TRC20 = round(val, 2)
-            except (TypeError, ValueError):
-                pass
-        if pay_cfg.get("min_deposit_bep20") is not None:
-            try:
-                val = float(pay_cfg["min_deposit_bep20"])
-                if val > 0:
-                    MIN_DEPOSIT_BEP20 = round(val, 2)
-            except (TypeError, ValueError):
-                pass
-        elif pay_cfg.get("min_deposit") is not None:
-            try:
-                val = float(pay_cfg["min_deposit"])
-                if val > 0:
-                    MIN_DEPOSIT_BEP20 = round(val, 2)
-            except (TypeError, ValueError):
-                pass
+        for key_name, attr_name in [("min_deposit_trc20", "MIN_DEPOSIT_TRC20"), ("min_deposit_bep20", "MIN_DEPOSIT_BEP20")]:
+            raw_v = pay_cfg.get(key_name, pay_cfg.get("min_deposit"))
+            if raw_v is not None:
+                try:
+                    val = float(raw_v)
+                    if val > 0:
+                        globals()[attr_name] = round(val, 2)
+                except (TypeError, ValueError):
+                    pass
 
 
 def ensure_user_registered(user_id):
@@ -811,17 +904,18 @@ def ensure_user_registered(user_id):
         save_user_data(user_id)
 
 
-def save_user_data(user_id):
-    fb_put(f"user_balances/{user_id}", user_balances.get(user_id, 0.0))
-    fb_put(f"user_purchases/{user_id}", user_purchases.get(user_id, []))
-    fb_put(f"user_deposits/{user_id}", user_deposits.get(user_id, []))
-    fb_put(f"user_reg_dates/{user_id}", user_reg_dates.get(user_id, ""))
-    fb_put(f"user_languages/{user_id}", user_languages.get(user_id, "en"))
-    fb_put(f"all_users/{user_id}", True)
+def save_user_data(user_id, sync=False):
+    fb_put(f"user_balances/{user_id}", user_balances.get(user_id, 0.0), sync=sync)
+    fb_put(f"user_purchases/{user_id}", user_purchases.get(user_id, []), sync=sync)
+    fb_put(f"user_deposits/{user_id}", user_deposits.get(user_id, []), sync=sync)
+    fb_put(f"user_reg_dates/{user_id}", user_reg_dates.get(user_id, ""), sync=sync)
+    fb_put(f"user_languages/{user_id}", user_languages.get(user_id, "en"), sync=sync)
+    fb_put(f"all_users/{user_id}", True, sync=sync)
 
 
-def save_inventory():
-    return fb_put("product_inventory", product_inventory)
+def save_inventory(sync=False):
+    invalidate_stats_cache()
+    return fb_put("product_inventory", product_inventory, sync=sync)
 
 
 def save_support():
@@ -856,7 +950,7 @@ load_data_from_firebase()
 
 def setup_bot_startup():
     try:
-        commands = [telebot.types.BotCommand("/start", "Re-start Bot & Open Menu")]
+        commands = [telebot.types.BotCommand("/start", "⚡ Restart Bot & Open Menu")]
         bot.set_my_commands(commands)
         if RENDER_URL:
             clean_render_url = RENDER_URL.rstrip("/")
@@ -864,8 +958,8 @@ def setup_bot_startup():
             target_webhook = f"{clean_render_url}/{WEBHOOK_SECRET}"
             if current_webhook != target_webhook:
                 bot.remove_webhook()
-                time.sleep(0.5)
-                kwargs = {"url": target_webhook}
+                time.sleep(0.3)
+                kwargs = {"url": target_webhook, "max_connections": 80}
                 if TELEGRAM_WEBHOOK_SECRET:
                     kwargs["secret_token"] = TELEGRAM_WEBHOOK_SECRET
                 bot.set_webhook(**kwargs)
@@ -885,31 +979,27 @@ def is_admin(user_id):
 LANG = {
     "en": {
         "welcome": (
-            "✅Our store business\n\n"
-            "Aircraft number, agreement number, direct landing number (tdata) wholesale/retail! Wholesale price for one ❗️ Open an airplane membership\n"
-            "One-month membership, three-month membership, half-year membership, one-year membership\n\n"
-            "❗️ For unused products from our store, please purchase a small amount for testing first to avoid unnecessary disputes! Thank you for your cooperation!\n\n"
-            "❗️ Disclaimer: All products in this store are for entertainment testing only and may not be used for illegal activities! Please comply with local laws and regulations!\n\n"
-            "✅Recent risk control has been serious, special friendly reminder\n\n"
-            "‼️Batch pickup is completed, please check the account status according to the proportion\n"
-            "‼️If there is any problem with your account, please leave a message within two hours and I will handle it. It will not expire soon.\n"
-            "    Do not accept after-sales service after use\n"
-            "All accounts,‼️After-sales time: First login completed within one hour after purchase‼️\n\n"
-            "After-sales standards: include first sign-in, two-way, dead account, frozen. Regarding the situation where the number is lost within seconds after the account is added, please pick up a small amount to test first. If it is normal, you can continue to purchase‼️\n\n"
-            "👤 {user_name}\n{contact_block}"
+            "🌈⚡ <b>TURBO STORE V2</b> ⚡🌈\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🚀 Aircraft / Agreement / TDATA wholesale & retail!\n"
+            "💎 Memberships: 1M · 3M · 6M · 1Y\n\n"
+            "🟡 <i>Test with a small batch first before bulk orders.</i>\n"
+            "🔴 <i>Entertainment & testing only; comply with local laws.</i>\n"
+            "🟢 <i>After-sales: first login within 1 hour (before use).</i>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "👤 <b>{user_name}</b>\n{contact_block}"
         ),
         "products": (
-            "🛒 Please select a product:\n\n"
-            "⚠️ If you have not used our products, please purchase a small amount for testing first to avoid unnecessary disputes! Thank you for your cooperation!\n\n"
-            "⚠️ After-sales rules: first login, first login two-way, first login freeze, the freezing time is calculated according to the official freezing time, and compensation is guaranteed for freezing before leaving the warehouse. Account use, upper control, changing avatar, joining groups, adding people, and private messages are all account uses, and there will be no compensation for freezing in both directions after use."
+            "🛍️🌈 <b>Select a Region</b> 🌈🛍️\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🟢 In Stock   🟡 Low Stock   🔴 Sold Out\n"
+            "⚠️ <i>Test a small quantity first; no post-use refund.</i>"
         ),
-        "region_countries": "📁 {region_name}\n\nSelect a country:",
-        "account": "◆ USER CENTER / ACCOUNT\n────────────────────────\nUser ID: {user_id}\nUsername: {username}\nBalance: ${balance:.2f}\nPurchased: {purchased_total}",
-        "deposit": "Select amount (USDT):",
-        "support": "📞 Support Center\n\nFor any help, issues or assistance, please contact:\n{contact_block}",
-        "stars": "⭐ Stars & Premium\n\nFor Telegram Stars & Premium orders, please contact:\n{contact_block}",
-        "language": "🌐 Language Settings\n\nPlease click the button below to switch language:",
-        "admin": "🛠️ Welcome to Admin Panel\n\nChoose an option below:",
+        "region_countries": "📁 {region_name}\n━━━━━━━━━━━━━━━━━━\n🌍 <b>Select a country:</b>",
+        "deposit": "💎💳 <b>Select Deposit Amount (USDT):</b>",
+        "support": "🎧💙 <b>Support Center</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
+        "stars": "⭐💛 <b>Stars & Premium</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
+        "language": "🌐💜 <b>Language Settings</b>\n\nTap below to switch language:",
         "menu_products": "🛍️ Products",
         "menu_account": "👤 Account",
         "menu_lang": "🌐 Language",
@@ -917,85 +1007,95 @@ LANG = {
         "menu_support": "💬 Support",
         "menu_stars": "⭐ Stars & Premium",
         "menu_admin": "🛠️ Admin Panel",
-        "select_qty": "🔢 Select Quantity:\n\nChoose how many items you want to buy:",
-        "select_country": "🌍 Select a country & phone code:",
-        "back": "< Back",
-        "main_menu": "< Main Menu",
-        "other_amt": "Other Amount",
-        "other_qty": "Other Quantity",
-        "cancel": "< Cancel",
-        "stock": "Stock",
-        "price": "Price",
-        "purchase_success": "✅ Purchase Successful!",
-        "insufficient_stock": "❌ Insufficient stock! Available stock: {stock} items.",
-        "insufficient_balance": "❌ Insufficient balance!\nRequired: ${required:.2f}\nYour Balance: ${balance:.2f}\nPlease deposit first.",
-        "balance_text": "Remaining Balance:",
-        "deposit_select_amt": "Enter custom deposit amount (USDT, Min ${min_limit:.2f}):",
+        "back": "◀️ Back",
+        "main_menu": "🏠 Main Menu",
+        "other_amt": "✏️ Other Amount",
+        "other_qty": "✏️ Other Qty",
+        "cancel": "✖️ Cancel",
+        "insufficient_stock": "❌ Insufficient stock! Available: <b>{stock}</b>",
+        "insufficient_balance": "❌ Insufficient balance!\nRequired: <b>${required:.2f}</b>\nBalance: <b>${balance:.2f}</b>",
+        "deposit_select_amt": "💎 Enter custom deposit (USDT, Min <b>${min_limit:.2f}</b>):",
         "min_network": "❌ Minimum deposit for this network is ${min_limit:.2f}!",
-        "min_deposit_err": "❌ Minimum deposit amount is ${min_limit:.2f}. Please enter again:",
-        "invalid_amount": "❌ Invalid amount. Please enter a valid number (e.g., 2 or 10):",
-        "selected_amount_pay": "💰 Selected Amount: ${amount:.2f}\n\nPlease select your preferred payment method:",
-        "pay_trc20": "💵 USDT (TRC20) (Min ${min_limit:.2f})",
-        "pay_bep20": "💵 USDT (BEP20) (Min ${min_limit:.2f})",
-        "send_txid_btn": "📤 Send Order Id / TxID",
-        "txid_prompt": "📤 Please send your payment Transaction ID (TxID) or Proof:\n\nOrder ID: {order_id}",
-        "proof_sent": "📤 Your payment proof / Order ID has been sent to the admin successfully. Please wait for verification.",
-        "txid_used": "❌ This Order ID / TxID has already been used! Each ID can only be used once for a deposit.",
-        "country_detail": "{flag} Country: {name} ({code})\n\n💰 Price: ${price:.2f}\n📦 Available Stock: {stock} items\n\nClick below to proceed to quantity selection:",
+        "min_deposit_err": "❌ Minimum deposit is ${min_limit:.2f}. Try again:",
+        "invalid_amount": "❌ Invalid number (e.g., 2 or 10):",
+        "selected_amount_pay": "💎 Selected: <b>${amount:.2f} USDT</b>\n\nChoose payment network:",
+        "pay_trc20": "🟢 USDT (TRC20) · Min ${min_limit:.2f}",
+        "pay_bep20": "🟡 USDT (BEP20) · Min ${min_limit:.2f}",
+        "send_txid_btn": "📤 Send Order ID / TxID",
+        "txid_prompt": "📤 Send payment TxID / Order ID or screenshot:\n\nOrder: <code>{order_id}</code>",
+        "proof_sent": "✅ Proof sent to admin! Verification in progress.",
+        "txid_used": "❌ This TxID / Order ID was already used!",
+        "country_detail": (
+            "{badge} {flag} <b>{name}</b> <code>({code})</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💵 Price: <b>${price:.2f}</b>\n"
+            "📦 Stock: <b>{stock}</b>\n"
+            "━━━━━━━━━━━━━━━━━━"
+        ),
         "select_qty_btn": "🛒 Select Quantity",
-        "qty_header": "🔢 Select Quantity for {flag} {name}:\n\nChoose how many items you want to buy:",
-        "enter_custom_qty": "🔢 Please enter the quantity you want to buy (e.g., 4, 15):",
-        "invalid_qty_zero": "❌ Please enter a valid quantity greater than 0:",
-        "invalid_qty_num": "❌ Invalid number! Please enter a valid integer (e.g., 2, 5):",
+        "qty_header": "🔢 {flag} <b>{name}</b> — Choose quantity:",
+        "enter_custom_qty": "🔢 Enter quantity (e.g., 4, 15):",
+        "invalid_qty_zero": "❌ Enter a number greater than 0:",
+        "invalid_qty_num": "❌ Invalid integer!",
         "product_not_found": "❌ Product not found.",
-        "deliver_zip_caption": "✅ Purchase Successful!\n\n{flag} Country: {name}\n📦 File: {file}\n🔐 2FA & ZIP Password: {tfa}\n💵 Paid: ${price:.2f}\n\nRemaining Balance: ${balance:.2f}",
-        "deliver_acc_text": "✅ Purchase Successful!\n\n{flag} Country: {name}\n📱 Telegram Number: {num}\n🔐 2FA Code: {tfa}\n💵 Paid: ${price:.2f}\n\nRemaining Balance: ${balance:.2f}",
-        "deliver_err": "❌ Error delivering item: {err}",
-        "cancel_op": "❌ Current operation cancelled.",
-        "dep_accepted_user": "✅ Your deposit has been accepted successfully!\n\n💰 ${amount:.2f} has been credited to your account.",
-        "dep_rejected_user": "❌ Sorry, your deposit request has been rejected by admin.\nOrder ID: {order_id}",
+        "deliver_zip_caption": (
+            "✅🎉 <b>Purchase Successful!</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "{flag} Country: <b>{name}</b>\n"
+            "📦 File: <code>{file}</code>\n"
+            "🔐 2FA / ZIP Pass: <code>{tfa}</code>\n"
+            "💵 Paid: <b>${price:.2f}</b>\n"
+            "💎 Balance: <b>${balance:.2f}</b>"
+        ),
+        "deliver_acc_text": (
+            "✅🎉 <b>Purchase Successful!</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "{flag} Country: <b>{name}</b>\n"
+            "📱 Number: <code>{num}</code>\n"
+            "🔐 2FA: <code>{tfa}</code>\n"
+            "💵 Paid: <b>${price:.2f}</b>\n"
+            "💎 Balance: <b>${balance:.2f}</b>"
+        ),
+        "deliver_err": "❌ Delivery error: {err}",
+        "cancel_op": "✖️ Operation cancelled.",
+        "dep_accepted_user": "✅🎉 Deposit approved! <b>${amount:.2f} USDT</b> credited.",
+        "dep_rejected_user": "❌ Deposit rejected. Order: <code>{order_id}</code>",
         "order_box": (
-            "[ ORDER CREATED ]  {currency}\n"
-            "──────────────────────\n"
-            "  Send     ·  <code>{send_num}</code> USDT\n"
-            "  Credit   ·  {credit}\n"
-            "  Order    ·  <code>{order_id}</code>\n"
-            "  Network  ·  {network}\n"
-            "  Address  ·  <code>{address}</code>\n"
-            "  Expires  ·  {expires}\n"
-            "──────────────────────\n"
-            "Send exactly {send_val}, including all decimals. This amount was converted from ${amount:.2f} at the Binance price when the order was created and ends in a unique identifier; ${amount:.2f} is credited when it arrives.\n"
-            "Send native assets/tokens on the {network} network only.\n"
-            "Your balance will be credited by admin once verified."
+            "🟢⚡ <b>ORDER CREATED</b> · <code>{currency}</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💸 Send    · <code>{send_num}</code> USDT\n"
+            "💎 Credit  · <b>{credit}</b>\n"
+            "🧾 Order   · <code>{order_id}</code>\n"
+            "🌐 Network · <b>{network}</b>\n"
+            "🏦 Address · <code>{address}</code>\n"
+            "🕒 Time    · <code>{expires}</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Send exact <b>{send_val}</b> on <b>{network}</b> only."
         ),
     },
     "zh": {
         "welcome": (
-            "✅本店业务\n\n"
-            "飞机号、协议号、直登号（tdata）批发/零售！一件也是批发价 ❗️ 开通飞机会员\n"
-            "月卡会员、季卡会员、半年卡会员、年卡会员\n\n"
-            "❗️ 本店未使用的产品，请先少量购买测试，以避免不必要的纠纷！感谢您的配合！\n\n"
-            "❗️ 免责声明：本店所有产品仅用于娱乐测试，不得用于违法活动！请遵守当地法律法规！\n\n"
-            "✅近期风控较严，特别温馨提示\n\n"
-            "‼️批次提货完成后，请按比例核对账号状态\n"
-            "‼️如账号有任何问题，请在两小时内留言处理，短期不会过期。\n"
-            "    使用后不接受售后\n"
-            "所有账号，‼️售后时间：购买后一小时内完成首登‼️\n\n"
-            "售后标准：包括首登、双向、死号、冻结。关于上号后几秒内掉线的情况，请先少量提货测试，正常后再继续购买‼️\n\n"
-            "👤 {user_name}\n{contact_block}"
+            "🌈⚡ <b>极速商城 V2</b> ⚡🌈\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🚀 飞机号 / 协议号 / TDATA 批发零售！\n"
+            "💎 会员：月卡 · 季卡 · 半年 · 年卡\n\n"
+            "🟡 <i>建议先少量测试再批量采购。</i>\n"
+            "🔴 <i>仅限测试娱乐，请遵守当地法规。</i>\n"
+            "🟢 <i>售后：购后1小时内首登（使用前）。</i>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "👤 <b>{user_name}</b>\n{contact_block}"
         ),
         "products": (
-            "🛒 请选择产品分类：\n\n"
-            "⚠️ 如果您尚未使用过我们的产品，请先购买少量进行测试，以避免不必要的纠纷！感谢您的配合！\n\n"
-            "⚠️ 售后规则：首登、首登双向、首登冻结，冻结时间按官方冻结时间为准，出库前冻结包赔。上号使用、上控、改头像、加群、加人、私信均属使用，使用后双向冻结不予补偿。"
+            "🛍️🌈 <b>请选择地区</b> 🌈🛍️\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🟢 库存充足   🟡 库存偏少   🔴 已售罄\n"
+            "⚠️ <i>请先少量测试，使用后不退换。</i>"
         ),
-        "region_countries": "📁 {region_name}\n\n请选择国家：",
-        "account": "◆ 用户中心 / 账户信息\n────────────────────────\n用户 ID: {user_id}\n用户名: {username}\n余额: ${balance:.2f}\n已购总额: {purchased_total}",
-        "deposit": "请选择充值金额 (USDT)：",
-        "support": "📞 支持中心\n\n如有任何帮助、问题或协助，请联系：\n{contact_block}",
-        "stars": "⭐ 星星与会员\n\n如需购买 Telegram Stars 或会员，请联系：\n{contact_block}",
-        "language": "🌐 语言设置\n\n请点击下方按钮切换语言：",
-        "admin": "🛠️ 欢迎来到管理面板\n\n在下方选择一个选项：",
+        "region_countries": "📁 {region_name}\n━━━━━━━━━━━━━━━━━━\n🌍 <b>请选择国家：</b>",
+        "deposit": "💎💳 <b>请选择充值金额 (USDT)：</b>",
+        "support": "🎧💙 <b>支持中心</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
+        "stars": "⭐💛 <b>星星与会员</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
+        "language": "🌐💜 <b>语言设置</b>\n\n点击下方按钮切换语言：",
         "menu_products": "🛍️ 产品",
         "menu_account": "👤 账户",
         "menu_lang": "🌐 语言",
@@ -1003,56 +1103,70 @@ LANG = {
         "menu_support": "💬 客服",
         "menu_stars": "⭐ 星星与会员",
         "menu_admin": "🛠️ 管理面板",
-        "select_qty": "🔢 选择数量：\n\n请选择您要购买的数量：",
-        "select_country": "🌍 选择国家及电话区号：",
-        "back": "< 返回",
-        "main_menu": "< 主菜单",
-        "other_amt": "其他金额",
-        "other_qty": "其他数量",
-        "cancel": "< 取消",
-        "stock": "库存",
-        "price": "价格",
-        "purchase_success": "✅ 购买成功！",
-        "insufficient_stock": "❌ 库存不足！可用库存：{stock} 件。",
-        "insufficient_balance": "❌ 余额不足！\n需要：${required:.2f}\n当前余额：${balance:.2f}\n请先进行充值。",
-        "balance_text": "剩余余额：",
-        "deposit_select_amt": "请输入自定义充值金额 (USDT，最低 ${min_limit:.2f})：",
-        "min_network": "❌ 该网络最低充值金额为 ${min_limit:.2f}！",
-        "min_deposit_err": "❌ 最低充值金额为 ${min_limit:.2f}，请重新输入：",
-        "invalid_amount": "❌ 金额无效，请输入有效的数字（例如：2 或 10）：",
-        "selected_amount_pay": "💰 已选金额：${amount:.2f}\n\n请选择您的首选付款方式：",
-        "pay_trc20": "💵 USDT (TRC20) (最低 ${min_limit:.2f})",
-        "pay_bep20": "💵 USDT (BEP20) (最低 ${min_limit:.2f})",
-        "send_txid_btn": "📤 发送订单号 / 交易单号 (TxID)",
-        "txid_prompt": "📤 请发送您的付款交易单号 (TxID) 或付款截图凭证：\n\n订单号：{order_id}",
-        "proof_sent": "📤 您的付款凭证 / 订单号已成功发送给管理员，请等待验证。",
-        "txid_used": "❌ 此订单号 / TxID 已被使用！每个单号只能用于充值一次。",
-        "country_detail": "{flag} 国家：{name} ({code})\n\n💰 单价：${price:.2f}\n📦 可用库存：{stock} 件\n\n请点击下方按钮选择购买数量：",
+        "back": "◀️ 返回",
+        "main_menu": "🏠 主菜单",
+        "other_amt": "✏️ 其他金额",
+        "other_qty": "✏️ 其他数量",
+        "cancel": "✖️ 取消",
+        "insufficient_stock": "❌ 库存不足！剩余：<b>{stock}</b>",
+        "insufficient_balance": "❌ 余额不足！\n需要：<b>${required:.2f}</b>\n当前：<b>${balance:.2f}</b>",
+        "deposit_select_amt": "💎 输入自定义充值金额 (USDT，最低 <b>${min_limit:.2f}</b>)：",
+        "min_network": "❌ 该网络最低充值 ${min_limit:.2f}！",
+        "min_deposit_err": "❌ 最低充值 ${min_limit:.2f}，请重新输入：",
+        "invalid_amount": "❌ 数字无效（如 2 或 10）：",
+        "selected_amount_pay": "💎 已选：<b>${amount:.2f} USDT</b>\n\n请选择付款网络：",
+        "pay_trc20": "🟢 USDT (TRC20) · 最低 ${min_limit:.2f}",
+        "pay_bep20": "🟡 USDT (BEP20) · 最低 ${min_limit:.2f}",
+        "send_txid_btn": "📤 发送订单号 / TxID",
+        "txid_prompt": "📤 请发送交易单号 (TxID) 或截图：\n\n订单：<code>{order_id}</code>",
+        "proof_sent": "✅ 凭证已提交，请等待管理员审核。",
+        "txid_used": "❌ 该 TxID / 订单号已被使用！",
+        "country_detail": (
+            "{badge} {flag} <b>{name}</b> <code>({code})</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💵 单价：<b>${price:.2f}</b>\n"
+            "📦 库存：<b>{stock}</b>\n"
+            "━━━━━━━━━━━━━━━━━━"
+        ),
         "select_qty_btn": "🛒 选择数量",
-        "qty_header": "🔢 选择 {flag} {name} 的购买数量：\n\n请选择您要购买的数量：",
-        "enter_custom_qty": "🔢 请输入您要购买的数量（例如：4、15）：",
-        "invalid_qty_zero": "❌ 请输入大于 0 的有效数量：",
-        "invalid_qty_num": "❌ 数字无效！请输入有效的整数（例如：2、5）：",
+        "qty_header": "🔢 {flag} <b>{name}</b> — 选择数量：",
+        "enter_custom_qty": "🔢 请输入数量（如 4、15）：",
+        "invalid_qty_zero": "❌ 请输入大于 0 的整数：",
+        "invalid_qty_num": "❌ 数字无效！",
         "product_not_found": "❌ 未找到该产品。",
-        "deliver_zip_caption": "✅ 购买成功！\n\n{flag} 国家：{name}\n📦 文件：{file}\n🔐 二次验证及压缩包密码：{tfa}\n💵 实付金额：${price:.2f}\n\n剩余余额：${balance:.2f}",
-        "deliver_acc_text": "✅ 购买成功！\n\n{flag} 国家：{name}\n📱 电报号码：{num}\n🔐 二次验证码：{tfa}\n💵 实付金额：${price:.2f}\n\n剩余余额：${balance:.2f}",
-        "deliver_err": "❌ 发货时出错：{err}",
-        "cancel_op": "❌ 当前操作已取消。",
-        "dep_accepted_user": "✅ 您的充值申请已审核通过！\n\n💰 ${amount:.2f} 已成功入账到您的账户。",
-        "dep_rejected_user": "❌ 抱歉，您的充值申请已被管理员拒绝。\n订单号：{order_id}",
+        "deliver_zip_caption": (
+            "✅🎉 <b>购买成功！</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "{flag} 国家：<b>{name}</b>\n"
+            "📦 文件：<code>{file}</code>\n"
+            "🔐 2FA / 密码：<code>{tfa}</code>\n"
+            "💵 实付：<b>${price:.2f}</b>\n"
+            "💎 余额：<b>${balance:.2f}</b>"
+        ),
+        "deliver_acc_text": (
+            "✅🎉 <b>购买成功！</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "{flag} 国家：<b>{name}</b>\n"
+            "📱 号码：<code>{num}</code>\n"
+            "🔐 2FA：<code>{tfa}</code>\n"
+            "💵 实付：<b>${price:.2f}</b>\n"
+            "💎 余额：<b>${balance:.2f}</b>"
+        ),
+        "deliver_err": "❌ 发货失败：{err}",
+        "cancel_op": "✖️ 已取消。",
+        "dep_accepted_user": "✅🎉 充值已到账：<b>${amount:.2f} USDT</b>！",
+        "dep_rejected_user": "❌ 充值被拒绝，订单：<code>{order_id}</code>",
         "order_box": (
-            "[ 订单已创建 ]  {currency}\n"
-            "──────────────────────\n"
-            "  转账金额  ·  <code>{send_num}</code> USDT\n"
-            "  到账金额  ·  {credit}\n"
-            "  订单编号  ·  <code>{order_id}</code>\n"
-            "  转账网络  ·  {network}\n"
-            "  收款地址  ·  <code>{address}</code>\n"
-            "  创建时间  ·  {expires}\n"
-            "──────────────────────\n"
-            "请准确转账 {send_val}（包含所有小数位）。该金额按创建订单时的币安汇率由 ${amount:.2f} 换算并带有唯一识别尾数；到账后将自动为您充值 ${amount:.2f}。\n"
-            "请仅通过 {network} 网络转账原生资产/代币。\n"
-            "管理员验证通过后将立即为您增加账户余额。"
+            "🟢⚡ <b>订单已创建</b> · <code>{currency}</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💸 转账金额 · <code>{send_num}</code> USDT\n"
+            "💎 到账金额 · <b>{credit}</b>\n"
+            "🧾 订单编号 · <code>{order_id}</code>\n"
+            "🌐 网络类型 · <b>{network}</b>\n"
+            "🏦 收款地址 · <code>{address}</code>\n"
+            "🕒 创建时间 · <code>{expires}</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "请仅通过 <b>{network}</b> 转账 <b>{send_val}</b>。"
         ),
     },
 }
@@ -1091,16 +1205,15 @@ def get_products_regions_keyboard(user_id):
         if not isinstance(r_data, dict):
             continue
         label = get_region_display_text(r_key, r_data, lang_code)
-        total_stock, price_label = get_region_stock_and_price(r_data)
+        total_stock, price_label = get_region_stock_and_price(r_key, r_data)
+        s_badge = stock_badge(total_stock)
 
-        if SHOW_REGION_STOCK and SHOW_REGION_PRICE:
-            btn_text = f"{label} [{total_stock}] | {price_label}"
-        elif SHOW_REGION_STOCK:
-            btn_text = f"{label} [{total_stock}]"
-        elif SHOW_REGION_PRICE:
-            btn_text = f"{label} | {price_label}"
-        else:
-            btn_text = label
+        parts = [label]
+        if SHOW_REGION_STOCK:
+            parts.append(f"{s_badge} [{total_stock}]")
+        if SHOW_REGION_PRICE:
+            parts.append(f"💎 {price_label}")
+        btn_text = " · ".join(parts)
 
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_region_{r_key}"))
 
@@ -1129,6 +1242,7 @@ def get_region_countries_keyboard(region_key, user_id):
         )
         acc_count = len(data.get("accounts", [])) if isinstance(data.get("accounts"), list) else 0
         total_stock = acc_count + zip_stock_count
+        s_badge = stock_badge(total_stock)
 
         try:
             price_val = float(data.get("price", 0.0))
@@ -1137,9 +1251,9 @@ def get_region_countries_keyboard(region_key, user_id):
 
         code_part = f" ({c_code})" if c_code else ""
         if SHOW_COUNTRY_PRICE:
-            btn_text = f"{flag} {clean_name}{code_part} [{total_stock}] | ${price_val:.2f}"
+            btn_text = f"{flag} {clean_name}{code_part} {s_badge}[{total_stock}] · ${price_val:.2f}"
         else:
-            btn_text = f"{flag} {clean_name}{code_part} [{total_stock}]"
+            btn_text = f"{flag} {clean_name}{code_part} {s_badge}[{total_stock}]"
 
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{region_key}__{country}"))
 
@@ -1152,10 +1266,8 @@ def get_select_amount_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=3)
     min_any = get_min_deposit_any()
-    presets = [amt for amt in [2, 5, 10, 20, 50, 100] if amt >= min_any]
-    if not presets:
-        presets = [min_any]
-    buttons = [types.InlineKeyboardButton(f"{amt:g} USDT", callback_data=f"amt_{amt:g}") for amt in presets]
+    presets = [amt for amt in [2, 5, 10, 20, 50, 100] if amt >= min_any] or [min_any]
+    buttons = [types.InlineKeyboardButton(f"💎 {amt:g}", callback_data=f"amt_{amt:g}") for amt in presets]
     markup.add(*buttons)
     markup.add(
         types.InlineKeyboardButton(t["other_amt"], callback_data="amt_other"),
@@ -1189,11 +1301,11 @@ def get_quantity_keyboard(region_key, item_key, user_id):
     markup = types.InlineKeyboardMarkup(row_width=3)
     token = f"{region_key}__{item_key}"
     markup.add(
-        types.InlineKeyboardButton("1", callback_data=f"qty_{token}_1"),
-        types.InlineKeyboardButton("2", callback_data=f"qty_{token}_2"),
-        types.InlineKeyboardButton("3", callback_data=f"qty_{token}_3"),
-        types.InlineKeyboardButton("5", callback_data=f"qty_{token}_5"),
-        types.InlineKeyboardButton("10", callback_data=f"qty_{token}_10"),
+        types.InlineKeyboardButton("🟢 1", callback_data=f"qty_{token}_1"),
+        types.InlineKeyboardButton("🔵 2", callback_data=f"qty_{token}_2"),
+        types.InlineKeyboardButton("🟣 3", callback_data=f"qty_{token}_3"),
+        types.InlineKeyboardButton("🟡 5", callback_data=f"qty_{token}_5"),
+        types.InlineKeyboardButton("🔴 10", callback_data=f"qty_{token}_10"),
         types.InlineKeyboardButton(t["other_qty"], callback_data=f"qty_other_{token}"),
         types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
     )
@@ -1203,8 +1315,8 @@ def get_quantity_keyboard(region_key, item_key, user_id):
 def get_account_keyboard(user_id):
     lang_code = get_lang(user_id)
     markup = types.InlineKeyboardMarkup(row_width=2)
-    recharge_txt = "💳 充值" if lang_code == "zh" else "💳 Recharge"
-    bills_txt = "🧾 我的账单" if lang_code == "zh" else "🧾 My Bills"
+    recharge_txt = "💳🟢 充值" if lang_code == "zh" else "💳🟢 Recharge"
+    bills_txt = "🧾🔵 我的账单" if lang_code == "zh" else "🧾🔵 My Bills"
     main_txt = LANG[lang_code]["main_menu"]
     markup.add(
         types.InlineKeyboardButton(recharge_txt, callback_data="btn_deposit_open"),
@@ -1217,7 +1329,7 @@ def get_account_keyboard(user_id):
 def get_language_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     current_lang = get_lang(user_id)
-    btn_text = "🇨🇳 切换到中文" if current_lang == "en" else "🇬🇧 切换为英文 (Switch to English)"
+    btn_text = "🇨🇳🔴 切换到中文" if current_lang == "en" else "🇬🇧🔵 切换为英文"
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(types.InlineKeyboardButton(btn_text, callback_data="lang_toggle"))
     markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
@@ -1228,13 +1340,13 @@ def get_admin_panel_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("📢 Broadcast Message", callback_data="admin_broadcast_start"),
-        types.InlineKeyboardButton("👥 Management (Users & Balance)", callback_data="admin_management"),
-        types.InlineKeyboardButton("📁 Address", callback_data="admin_address_folder"),
-        types.InlineKeyboardButton("📁 Region", callback_data="admin_region_folder"),
-        types.InlineKeyboardButton("📁 Country", callback_data="admin_country_folder"),
-        types.InlineKeyboardButton("🗂️ Add Zip File Stock", callback_data="admin_add_zip_region_menu"),
-        types.InlineKeyboardButton("📞 Change Support Username", callback_data="admin_change_support"),
+        types.InlineKeyboardButton("📢🔴 Broadcast Message", callback_data="admin_broadcast_start"),
+        types.InlineKeyboardButton("👥🔵 Management (Users & Balance)", callback_data="admin_management"),
+        types.InlineKeyboardButton("🏦🟢 Address & Limits", callback_data="admin_address_folder"),
+        types.InlineKeyboardButton("📁🟡 Region Folder", callback_data="admin_region_folder"),
+        types.InlineKeyboardButton("🌍🟣 Country Folder", callback_data="admin_country_folder"),
+        types.InlineKeyboardButton("🗂️🟠 Add Zip File Stock", callback_data="admin_add_zip_region_menu"),
+        types.InlineKeyboardButton("🎧🩵 Change Support", callback_data="admin_change_support"),
         types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"),
     )
     return markup
@@ -1244,9 +1356,9 @@ def get_admin_region_folder_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("➕ Add New Region [Exact Text]", callback_data="admin_add_region"),
-        types.InlineKeyboardButton("✏️ Edit / Delete Region", callback_data="admin_edit_regions_menu"),
-        types.InlineKeyboardButton("🔄 Auto-Sort Countries by Region", callback_data="admin_resync_regions"),
+        types.InlineKeyboardButton("➕🟢 Add New Region [Exact Text]", callback_data="admin_add_region"),
+        types.InlineKeyboardButton("✏️🟡 Edit / Delete Region", callback_data="admin_edit_regions_menu"),
+        types.InlineKeyboardButton("⚡🔵 Auto-Sort Countries by Region", callback_data="admin_resync_regions"),
         types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
     )
     return markup
@@ -1256,8 +1368,8 @@ def get_admin_country_folder_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("➕ Add New Country (Auto Region)", callback_data="admin_add_country_region_menu"),
-        types.InlineKeyboardButton("✏️ Edit / Delete Countries", callback_data="admin_edit_countries_region_menu"),
+        types.InlineKeyboardButton("➕🟢 Add Country (Auto Region)", callback_data="admin_add_country_region_menu"),
+        types.InlineKeyboardButton("✏️🟡 Edit / Delete Countries", callback_data="admin_edit_countries_region_menu"),
         types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
     )
     return markup
@@ -1266,10 +1378,10 @@ def get_admin_country_folder_keyboard(user_id):
 def get_admin_address_folder_keyboard():
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("🏦 Change TRC20 Address", callback_data="admin_change_trc20"),
-        types.InlineKeyboardButton("🏦 Change BEP20 Address", callback_data="admin_change_bep20"),
-        types.InlineKeyboardButton("💵 Change TRC20 Min USDT", callback_data="admin_change_trc20_min"),
-        types.InlineKeyboardButton("💵 Change BEP20 Min USDT", callback_data="admin_change_bep20_min"),
+        types.InlineKeyboardButton("🏦🟢 Change TRC20 Address", callback_data="admin_change_trc20"),
+        types.InlineKeyboardButton("🏦🟡 Change BEP20 Address", callback_data="admin_change_bep20"),
+        types.InlineKeyboardButton("💵🔵 Change TRC20 Min USDT", callback_data="admin_change_trc20_min"),
+        types.InlineKeyboardButton("💵🟣 Change BEP20 Min USDT", callback_data="admin_change_bep20_min"),
         types.InlineKeyboardButton("🛠️ Back to Admin Panel", callback_data="admin_back"),
     )
     return markup
@@ -1277,23 +1389,20 @@ def get_admin_address_folder_keyboard():
 
 def get_admin_address_folder_text():
     return (
-        "📁 Address Settings\n"
-        "──────────────────────\n"
-        f"• TRC20 Address: <code>{USDT_TRC20_ADDRESS}</code>\n"
-        f"• TRC20 Min USDT: <b>${MIN_DEPOSIT_TRC20:.2f}</b>\n\n"
-        f"• BEP20 Address: <code>{USDT_BEP20_ADDRESS}</code>\n"
-        f"• BEP20 Min USDT: <b>${MIN_DEPOSIT_BEP20:.2f}</b>\n"
-        "──────────────────────\n"
-        "Select an option below:"
+        "🏦🌈 <b>Address & Limits</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"🟢 TRC20: <code>{USDT_TRC20_ADDRESS}</code> · Min <b>${MIN_DEPOSIT_TRC20:.2f}</b>\n"
+        f"🟡 BEP20: <code>{USDT_BEP20_ADDRESS}</code> · Min <b>${MIN_DEPOSIT_BEP20:.2f}</b>\n"
+        "━━━━━━━━━━━━━━━━━━"
     )
 
 
 def get_management_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=1)
     total_users = len(all_users)
-    markup.add(types.InlineKeyboardButton(f"👥 All Users List ({total_users})", callback_data="mgmt_users_0"))
-    markup.add(types.InlineKeyboardButton("🔍 Search User by ID", callback_data="mgmt_search_user"))
-    markup.add(types.InlineKeyboardButton("💰 Top Balance Users", callback_data="mgmt_top_balance"))
+    markup.add(types.InlineKeyboardButton(f"👥🔵 All Users ({total_users})", callback_data="mgmt_users_0"))
+    markup.add(types.InlineKeyboardButton("🔍🟢 Search User by ID", callback_data="mgmt_search_user"))
+    markup.add(types.InlineKeyboardButton("💎🟡 Top Balance Users", callback_data="mgmt_top_balance"))
     markup.add(types.InlineKeyboardButton("🛠️ Back to Admin Panel", callback_data="admin_back"))
     return markup
 
@@ -1302,14 +1411,14 @@ def get_users_list_keyboard(page=0, per_page=10):
     markup = types.InlineKeyboardMarkup(row_width=1)
     users_sorted = sorted(list(all_users), reverse=True)
     total = len(users_sorted)
-    total_pages = (total + per_page - 1) // per_page if total > 0 else 1
+    total_pages = max(1, (total + per_page - 1) // per_page)
     page = max(0, min(page, total_pages - 1))
     start = page * per_page
     end = start + per_page
     for uid in users_sorted[start:end]:
         bal = user_balances.get(int(uid), 0.0)
         crown = " 👑" if is_admin(uid) else ""
-        markup.add(types.InlineKeyboardButton(f"👤 {uid}{crown} | 💰 ${bal:.2f}", callback_data=f"mgmt_user_{uid}"))
+        markup.add(types.InlineKeyboardButton(f"👤 {uid}{crown} · 💎 ${bal:.2f}", callback_data=f"mgmt_user_{uid}"))
     nav = []
     if page > 0:
         nav.append(types.InlineKeyboardButton("⬅️ Prev", callback_data=f"mgmt_users_{page - 1}"))
@@ -1317,7 +1426,7 @@ def get_users_list_keyboard(page=0, per_page=10):
         nav.append(types.InlineKeyboardButton("Next ➡️", callback_data=f"mgmt_users_{page + 1}"))
     if nav:
         markup.add(*nav)
-    markup.add(types.InlineKeyboardButton(f"📄 Page {page + 1}/{total_pages} | Total: {total}", callback_data="noop"))
+    markup.add(types.InlineKeyboardButton(f"📄 {page + 1}/{total_pages} · Total {total}", callback_data="noop"))
     markup.add(types.InlineKeyboardButton("🔙 Back to Management", callback_data="admin_management"))
     return markup, total_pages, total
 
@@ -1325,17 +1434,17 @@ def get_users_list_keyboard(page=0, per_page=10):
 def get_user_detail_keyboard(target_uid):
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("➕ Add Balance", callback_data=f"mgmt_bal_add_{target_uid}"),
-        types.InlineKeyboardButton("➖ Subtract Balance", callback_data=f"mgmt_bal_sub_{target_uid}"),
-        types.InlineKeyboardButton("✏️ Set Balance", callback_data=f"mgmt_bal_set_{target_uid}"),
-        types.InlineKeyboardButton("🔄 Reset to $0", callback_data=f"mgmt_bal_reset_{target_uid}"),
+        types.InlineKeyboardButton("➕🟢 Add", callback_data=f"mgmt_bal_add_{target_uid}"),
+        types.InlineKeyboardButton("➖🔴 Sub", callback_data=f"mgmt_bal_sub_{target_uid}"),
+        types.InlineKeyboardButton("✏️🟡 Set", callback_data=f"mgmt_bal_set_{target_uid}"),
+        types.InlineKeyboardButton("🔄⚪ Reset", callback_data=f"mgmt_bal_reset_{target_uid}"),
     )
     markup.add(
-        types.InlineKeyboardButton("📦 Purchase History", callback_data=f"mgmt_hist_pur_{target_uid}"),
-        types.InlineKeyboardButton("💰 Deposit History", callback_data=f"mgmt_hist_dep_{target_uid}"),
+        types.InlineKeyboardButton("📦🔵 Purchases", callback_data=f"mgmt_hist_pur_{target_uid}"),
+        types.InlineKeyboardButton("💎🟣 Deposits", callback_data=f"mgmt_hist_dep_{target_uid}"),
     )
-    markup.add(types.InlineKeyboardButton("🔙 Back to Users List", callback_data="mgmt_users_0"))
-    markup.add(types.InlineKeyboardButton("🛠️ Back to Admin Panel", callback_data="admin_back"))
+    markup.add(types.InlineKeyboardButton("🔙 Users List", callback_data="mgmt_users_0"))
+    markup.add(types.InlineKeyboardButton("🛠️ Admin Panel", callback_data="admin_back"))
     return markup
 
 
@@ -1346,16 +1455,13 @@ def get_user_detail_text(target_uid):
     lang = user_languages.get(int(target_uid), "en")
     is_adm = "Yes 👑" if is_admin(target_uid) else "No"
     return (
-        f"👤 User Management\n"
-        f"──────────────────────\n"
-        f"🆔 User ID: {target_uid}\n"
-        f"💰 Balance: ${bal:.2f}\n"
-        f"🌐 Language: {lang}\n"
-        f"👑 Admin: {is_adm}\n"
-        f"📦 Total Purchases: {len(pur)}\n"
-        f"💰 Total Deposits: {len(dep)}\n"
-        f"──────────────────────\n"
-        f"Select an option to edit balance:"
+        f"👤🌈 <b>User Control</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 ID: <code>{target_uid}</code>\n"
+        f"💎 Balance: <b>${bal:.2f}</b>\n"
+        f"🌐 Lang: <b>{lang}</b>\n"
+        f"👑 Admin: <b>{is_adm}</b>\n"
+        f"📦 Purchases: <b>{len(pur)}</b> · 💰 Deposits: <b>{len(dep)}</b>"
     )
 
 
@@ -1365,22 +1471,21 @@ def send_welcome(message):
     user_states.pop(user_id, None)
     ensure_user_registered(user_id)
     lang_code = get_lang(user_id)
-    default_user = "用户" if lang_code == "zh" else "User"
-    user_name = message.from_user.first_name or default_user
+    user_name = message.from_user.first_name or ("用户" if lang_code == "zh" else "User")
     contact_block = format_support_channel_block(lang_code)
     welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, contact_block=contact_block)
-    bot.send_message(message.chat.id, welcome_text, reply_markup=get_main_menu_keyboard(user_id))
+    bot.send_message(message.chat.id, welcome_text, parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
 
 
 @bot.message_handler(commands=["admin"])
 def admin_command(message):
     user_id = message.from_user.id
     if not is_admin(user_id):
-        msg = "❌ 您无权访问管理面板。" if get_lang(user_id) == "zh" else "❌ You are not authorized to use the admin panel."
+        msg = "❌ 您无权访问管理面板。" if get_lang(user_id) == "zh" else "❌ Unauthorized."
         bot.send_message(message.chat.id, msg)
         return
     user_states[user_id] = "waiting_for_admin_password"
-    bot.send_message(message.chat.id, "🔐 Please enter the Admin Panel password:")
+    bot.send_message(message.chat.id, "🔐 Enter Admin Panel password:")
 
 
 @bot.message_handler(commands=["cancel"])
@@ -1400,19 +1505,15 @@ def handle_document_uploads(message):
         if isinstance(target, dict):
             region_key = target.get("region")
             country_name = target.get("country")
-            items = get_region_items(region_key, create_if_missing=False)
-            if country_name in items:
+            _, c_obj = find_country_in_regions(country_name, preferred_region=region_key)
+            if isinstance(c_obj, dict):
                 file_info = bot.get_file(message.document.file_id)
                 downloaded_file = bot.download_file(file_info.file_path)
                 temp_admin_data[f"zip_bytes_{user_id}"] = downloaded_file
                 user_states[user_id] = "waiting_for_zip_2fa"
-                bot.send_message(
-                    message.chat.id,
-                    f"✅ ZIP File uploaded successfully for {country_name}!\n\n"
-                    f"🔐 Now, please send the Password / 2FA Code for this ZIP file:",
-                )
+                bot.send_message(message.chat.id, f"✅ ZIP uploaded for <b>{country_name}</b>! Send password/2FA:", parse_mode="HTML")
                 return
-        bot.send_message(message.chat.id, "❌ Invalid region/country selected.")
+        bot.send_message(message.chat.id, "❌ Invalid country.")
         user_states.pop(user_id, None)
         return
     handle_all_messages(message)
@@ -1428,7 +1529,7 @@ def handle_all_messages(message):
     t = LANG[lang_code]
     text = message.text if message.text else ""
 
-    # 1. Check Main Menu Buttons FIRST
+    # 1. Main menu buttons
     is_products = text in [LANG["en"]["menu_products"], LANG["zh"]["menu_products"]]
     is_account = text in [LANG["en"]["menu_account"], LANG["zh"]["menu_account"]]
     is_lang = text in [LANG["en"]["menu_lang"], LANG["zh"]["menu_lang"]]
@@ -1439,139 +1540,106 @@ def handle_all_messages(message):
 
     if any([is_products, is_account, is_lang, is_balance, is_support, is_stars, is_admin_menu]):
         user_states.pop(user_id, None)
-
         if is_lang:
-            current_lang = user_languages.get(user_id, "en")
-            user_languages[user_id] = "zh" if current_lang == "en" else "en"
-            new_lang_name = "中文" if user_languages[user_id] == "zh" else "English"
+            user_languages[user_id] = "zh" if user_languages.get(user_id, "en") == "en" else "en"
             save_user_data(user_id)
-            new_lang_code = get_lang(user_id)
-            success_msg = f"🌐 Language successfully switched to: {new_lang_name}" if new_lang_code == "en" else f"🌐 语言已成功切换为：{new_lang_name}"
-            bot.send_message(message.chat.id, success_msg, reply_markup=get_main_menu_keyboard(user_id))
+            new_lang = get_lang(user_id)
+            msg = "🌐 Switched to English" if new_lang == "en" else "🌐 已切换为中文"
+            bot.send_message(message.chat.id, msg, reply_markup=get_main_menu_keyboard(user_id))
             return
         if is_admin_menu:
             if not is_admin(user_id):
-                bot.send_message(message.chat.id, "❌ 无权访问。" if lang_code == "zh" else "❌ Unauthorized.")
+                bot.send_message(message.chat.id, "❌ Unauthorized.")
                 return
             user_states[user_id] = "waiting_for_admin_password"
-            bot.send_message(message.chat.id, "🔐 Please enter the Admin Panel password:")
+            bot.send_message(message.chat.id, "🔐 Enter Admin Panel password:")
             return
         if is_products:
-            bot.send_message(message.chat.id, t["products"], reply_markup=get_products_regions_keyboard(user_id))
+            bot.send_message(message.chat.id, t["products"], parse_mode="HTML", reply_markup=get_products_regions_keyboard(user_id))
             return
         if is_balance:
             user_states[user_id] = "waiting_for_deposit"
-            bot.send_message(message.chat.id, t["deposit"], reply_markup=get_select_amount_keyboard(user_id))
+            bot.send_message(message.chat.id, t["deposit"], parse_mode="HTML", reply_markup=get_select_amount_keyboard(user_id))
             return
         if is_account:
-            account_text = get_account_text(message.from_user, user_id, lang_code)
-            bot.send_message(message.chat.id, account_text, reply_markup=get_account_keyboard(user_id))
+            bot.send_message(message.chat.id, get_account_text(message.from_user, user_id, lang_code), parse_mode="HTML", reply_markup=get_account_keyboard(user_id))
             return
         if is_support:
-            bot.send_message(message.chat.id, t["support"].format(contact_block=format_support_channel_block(lang_code)))
+            bot.send_message(message.chat.id, t["support"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML")
             return
         if is_stars:
-            bot.send_message(message.chat.id, t["stars"].format(contact_block=format_support_channel_block(lang_code)))
+            bot.send_message(message.chat.id, t["stars"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML")
             return
 
-    # 2. Admin-only states
     state = user_states.get(user_id, "")
 
     if state == "waiting_for_admin_password" and is_admin(user_id):
         if text.strip() == ADMIN_PASSWORD:
             user_states.pop(user_id, None)
-            bot.send_message(message.chat.id, "🛠️ Welcome to Admin Panel\n\nChoose an option below:", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, "🛠️🌈 <b>Admin Control Center</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         else:
-            bot.send_message(message.chat.id, "❌ Incorrect password! Please enter the Admin Panel password again (or send /cancel):")
+            bot.send_message(message.chat.id, "❌ Wrong password! Try again or /cancel:")
         return
 
     if state == "waiting_for_new_trc20" and is_admin(user_id):
-        new_addr = text.strip()
-        if not new_addr or len(new_addr) < 20:
-            bot.send_message(message.chat.id, "❌ Invalid TRC20 address! Please send a valid address (or /cancel):")
+        addr = text.strip()
+        if len(addr) < 20:
+            bot.send_message(message.chat.id, "❌ Invalid TRC20 address!")
             return
-        USDT_TRC20_ADDRESS = new_addr
-        saved = save_payment_settings()
+        USDT_TRC20_ADDRESS = addr
+        save_payment_settings()
         user_states.pop(user_id, None)
-        status = "saved to Firebase." if saved else "updated in memory (Firebase save failed)."
-        bot.send_message(
-            message.chat.id,
-            f"✅ TRC20 address updated ({status})\n<code>{USDT_TRC20_ADDRESS}</code>",
-            parse_mode="HTML",
-            reply_markup=get_admin_address_folder_keyboard(),
-        )
+        bot.send_message(message.chat.id, f"✅🟢 TRC20 updated: <code>{addr}</code>", parse_mode="HTML", reply_markup=get_admin_address_folder_keyboard())
         return
 
     if state == "waiting_for_new_bep20" and is_admin(user_id):
-        new_addr = text.strip()
-        if not new_addr or len(new_addr) < 20:
-            bot.send_message(message.chat.id, "❌ Invalid BEP20 address! Please send a valid address (or /cancel):")
+        addr = text.strip()
+        if len(addr) < 20:
+            bot.send_message(message.chat.id, "❌ Invalid BEP20 address!")
             return
-        USDT_BEP20_ADDRESS = new_addr
-        saved = save_payment_settings()
+        USDT_BEP20_ADDRESS = addr
+        save_payment_settings()
         user_states.pop(user_id, None)
-        status = "saved to Firebase." if saved else "updated in memory (Firebase save failed)."
-        bot.send_message(
-            message.chat.id,
-            f"✅ BEP20 address updated ({status})\n<code>{USDT_BEP20_ADDRESS}</code>",
-            parse_mode="HTML",
-            reply_markup=get_admin_address_folder_keyboard(),
-        )
+        bot.send_message(message.chat.id, f"✅🟡 BEP20 updated: <code>{addr}</code>", parse_mode="HTML", reply_markup=get_admin_address_folder_keyboard())
         return
 
     if state == "waiting_for_new_trc20_min" and is_admin(user_id):
         try:
-            new_min = float(text.strip())
-            if new_min <= 0:
+            val = float(text.strip())
+            if val <= 0:
                 raise ValueError()
         except ValueError:
-            bot.send_message(message.chat.id, "❌ Invalid amount! Enter a positive number (e.g., 2 or 5.5):")
+            bot.send_message(message.chat.id, "❌ Enter positive number:")
             return
-        MIN_DEPOSIT_TRC20 = round(new_min, 2)
-        saved = save_payment_settings()
+        MIN_DEPOSIT_TRC20 = round(val, 2)
+        save_payment_settings()
         user_states.pop(user_id, None)
-        status = "saved to Firebase." if saved else "updated in memory (Firebase save failed)."
-        bot.send_message(
-            message.chat.id,
-            f"✅ TRC20 minimum deposit updated to <b>${MIN_DEPOSIT_TRC20:.2f} USDT</b> ({status})",
-            parse_mode="HTML",
-            reply_markup=get_admin_address_folder_keyboard(),
-        )
+        bot.send_message(message.chat.id, f"✅ TRC20 Min: <b>${MIN_DEPOSIT_TRC20:.2f}</b>", parse_mode="HTML", reply_markup=get_admin_address_folder_keyboard())
         return
 
     if state == "waiting_for_new_bep20_min" and is_admin(user_id):
         try:
-            new_min = float(text.strip())
-            if new_min <= 0:
+            val = float(text.strip())
+            if val <= 0:
                 raise ValueError()
         except ValueError:
-            bot.send_message(message.chat.id, "❌ Invalid amount! Enter a positive number (e.g., 2 or 5.5):")
+            bot.send_message(message.chat.id, "❌ Enter positive number:")
             return
-        MIN_DEPOSIT_BEP20 = round(new_min, 2)
-        saved = save_payment_settings()
+        MIN_DEPOSIT_BEP20 = round(val, 2)
+        save_payment_settings()
         user_states.pop(user_id, None)
-        status = "saved to Firebase." if saved else "updated in memory (Firebase save failed)."
-        bot.send_message(
-            message.chat.id,
-            f"✅ BEP20 minimum deposit updated to <b>${MIN_DEPOSIT_BEP20:.2f} USDT</b> ({status})",
-            parse_mode="HTML",
-            reply_markup=get_admin_address_folder_keyboard(),
-        )
+        bot.send_message(message.chat.id, f"✅ BEP20 Min: <b>${MIN_DEPOSIT_BEP20:.2f}</b>", parse_mode="HTML", reply_markup=get_admin_address_folder_keyboard())
         return
 
     if state == "waiting_for_new_support_username" and is_admin(user_id):
         raw_items = [x.strip() for x in text.replace(",", " ").split() if x.strip()]
         if not raw_items:
-            bot.send_message(message.chat.id, "❌ Please enter at least one valid username:")
+            bot.send_message(message.chat.id, "❌ Enter valid username(s):")
             return
         SUPPORT_USERNAMES = [u if u.startswith("@") else f"@{u}" for u in raw_items]
         save_support()
         user_states.pop(user_id, None)
-        bot.send_message(
-            message.chat.id,
-            f"✅ Support usernames updated:\n{format_support_channel_block('en')}",
-            reply_markup=get_admin_panel_keyboard(user_id),
-        )
+        bot.send_message(message.chat.id, f"✅ Updated:\n{format_support_channel_block('en')}", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         return
 
     if state == "waiting_for_mgmt_search" and is_admin(user_id):
@@ -1579,150 +1647,107 @@ def handle_all_messages(message):
         try:
             target = int(text.strip())
         except Exception:
-            bot.send_message(message.chat.id, "❌ Invalid User ID! Please enter numbers only (e.g., 123456789):", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, "❌ Invalid ID!", reply_markup=get_admin_panel_keyboard(user_id))
             return
         ensure_user_registered(target)
-        bot.send_message(message.chat.id, get_user_detail_text(target), reply_markup=get_user_detail_keyboard(target))
+        bot.send_message(message.chat.id, get_user_detail_text(target), parse_mode="HTML", reply_markup=get_user_detail_keyboard(target))
         return
 
     if state.startswith("waiting_for_mgmt_bal_") and is_admin(user_id):
         parts = state.replace("waiting_for_mgmt_bal_", "").split("_")
-        action = parts[0]
-        target_uid = int(parts[1])
+        action, target_uid = parts[0], int(parts[1])
         try:
             amount = float(text.strip())
             if amount < 0:
                 raise ValueError()
         except Exception:
-            bot.send_message(message.chat.id, "❌ Invalid amount! Please enter a positive number (e.g., 10 or 5.50):")
+            bot.send_message(message.chat.id, "❌ Invalid amount!")
             return
         with state_lock:
             old_bal = user_balances.get(target_uid, 0.0)
             if action == "add":
                 new_bal = old_bal + amount
-                msg_action = f"➕ Added ${amount:.2f}"
             elif action == "sub":
                 new_bal = max(0.0, old_bal - amount)
-                msg_action = f"➖ Subtracted ${amount:.2f}"
             elif action == "set":
                 new_bal = amount
-                msg_action = f"✏️ Set to ${amount:.2f}"
             else:
                 new_bal = old_bal
-                msg_action = ""
             user_balances[target_uid] = round(new_bal, 2)
             save_user_data(target_uid)
         user_states.pop(user_id, None)
-        bot.send_message(
-            message.chat.id,
-            f"✅ Balance Updated!\n\n👤 User ID: {target_uid}\n{msg_action}\n💰 Old Balance: ${old_bal:.2f}\n💰 New Balance: ${new_bal:.2f}",
-            reply_markup=get_user_detail_keyboard(target_uid),
-        )
-        try:
-            target_lang = get_lang(target_uid)
-            notify_txt = f"💰 管理员已更新您的账户余额！\n\n当前余额：${new_bal:.2f}" if target_lang == "zh" else f"💰 Your balance has been updated by Admin!\n\nNew Balance: ${new_bal:.2f}"
-            bot.send_message(target_uid, notify_txt)
-        except Exception:
-            pass
+        bot.send_message(message.chat.id, f"✅ <b>{target_uid}</b>: ${old_bal:.2f} → <b>${new_bal:.2f}</b>", parse_mode="HTML", reply_markup=get_user_detail_keyboard(target_uid))
         return
 
-    # Add new Region with EXACT raw text
     if state == "waiting_for_new_region" and is_admin(user_id):
-        raw_title = text.strip() if text else ""
+        raw_title = text.strip()
         if not raw_title:
-            bot.send_message(message.chat.id, "❌ Please enter the exact button text for the region:")
             return
         with state_lock:
             regions = get_regions_dict(create_if_missing=True)
             r_key = f"reg_{int(time.time())}_{uuid.uuid4().hex[:6]}"
-            regions[r_key] = {
-                "title": raw_title,
-                "label_en": raw_title,
-                "label_zh": raw_title,
-                "subtitle": "",
-                "items": {},
-            }
+            regions[r_key] = {"title": raw_title, "label_en": raw_title, "label_zh": raw_title, "subtitle": "", "items": {}}
             save_inventory()
         user_states.pop(user_id, None)
-        bot.send_message(message.chat.id, f"✅ Region added with exact text:\n{raw_title}", reply_markup=get_admin_region_folder_keyboard(user_id))
+        bot.send_message(message.chat.id, f"✅ Added: <b>{raw_title}</b>", parse_mode="HTML", reply_markup=get_admin_region_folder_keyboard(user_id))
         return
 
-    # Rename Region with EXACT raw text
     if state.startswith("waiting_for_rename_region_") and is_admin(user_id):
         r_key = state.replace("waiting_for_rename_region_", "")
-        raw_title = text.strip() if text else ""
+        raw_title = text.strip()
         if not raw_title:
-            bot.send_message(message.chat.id, "❌ Please enter the exact new text:")
             return
         with state_lock:
             regions = get_regions_dict(create_if_missing=True)
-            if r_key in regions and isinstance(regions[r_key], dict):
+            if r_key in regions:
                 regions[r_key]["title"] = raw_title
                 regions[r_key]["label_en"] = raw_title
                 regions[r_key]["label_zh"] = raw_title
                 save_inventory()
-                msg = f"✅ Updated exact text to:\n{raw_title}"
-            else:
-                msg = "❌ Region not found."
         user_states.pop(user_id, None)
-        bot.send_message(message.chat.id, msg, reply_markup=get_admin_region_folder_keyboard(user_id))
+        bot.send_message(message.chat.id, f"✅ Renamed to: <b>{raw_title}</b>", parse_mode="HTML", reply_markup=get_admin_region_folder_keyboard(user_id))
         return
 
-    # Add new Country with auto-region detection
     if state == "waiting_for_new_country" and is_admin(user_id):
         region_key = temp_admin_data.get(f"add_country_region_{user_id}", "reg_asia")
-        if not text:
-            bot.send_message(message.chat.id, "❌ Please enter a country name:")
-            return
         c_name = strip_leading_flag(text.strip()).capitalize()
+        if not c_name:
+            return
         existing_region, _ = find_country_in_regions(c_name)
         if existing_region:
-            bot.send_message(message.chat.id, f"⚠️ Country {c_name} already exists in {existing_region}.")
+            bot.send_message(message.chat.id, f"⚠️ {c_name} already exists in {existing_region}.")
             user_states.pop(user_id, None)
             return
         temp_admin_data[user_id] = {"region": region_key, "country": c_name}
         user_states[user_id] = "waiting_for_country_code"
         detected_reg = detect_region_for_country(c_name, "", fallback_region=region_key)
-        bot.send_message(
-            message.chat.id,
-            f"📱 Now enter country phone code for {c_name} (e.g., +880):\n"
-            f"📁 Auto-detected region: <code>{detected_reg}</code>",
-            parse_mode="HTML",
-        )
+        bot.send_message(message.chat.id, f"📱 Enter phone code for <b>{c_name}</b> (Auto: <code>{detected_reg}</code>):", parse_mode="HTML")
         return
 
     if state == "waiting_for_country_code" and is_admin(user_id):
         c_code = text.strip()
         info = temp_admin_data.get(user_id)
         if isinstance(info, dict) and c_code:
-            fallback_region = info.get("region", "reg_asia")
             c_name = info["country"]
-            target_region = detect_region_for_country(c_name, c_code, fallback_region=fallback_region)
+            target_region = detect_region_for_country(c_name, c_code, fallback_region=info.get("region", "reg_asia"))
             with state_lock:
                 items = get_region_items(target_region, create_if_missing=True)
-                zh_name = format_country_display_name(c_name, c_name, "zh")
                 items[c_name] = {
                     "code": c_code,
                     "price": 1.00,
-                    "names": {"en": c_name, "zh": zh_name},
+                    "names": {"en": c_name, "zh": format_country_display_name(c_name, c_name, "zh")},
                     "accounts": [],
                     "zip_files": [],
                 }
                 reorganize_inventory_by_region(product_inventory)
                 save_inventory()
             flag = get_country_flag(c_name, c_code)
-            reg_title = get_region_display_text(target_region, get_regions_dict().get(target_region, {}), "en")
-            bot.send_message(
-                message.chat.id,
-                f"✅ Country {flag} {c_name} ({c_code}) added to:\n📁 {reg_title}",
-                reply_markup=get_admin_country_folder_keyboard(user_id),
-            )
+            bot.send_message(message.chat.id, f"✅ {flag} <b>{c_name}</b> ({c_code}) → <code>{target_region}</code>", parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         user_states.pop(user_id, None)
         return
 
     if state.startswith("waiting_for_edit_price_") and is_admin(user_id):
-        rest = state.replace("waiting_for_edit_price_", "")
-        region_key, country_name = rest.split("__", 1)
+        region_key, country_name = state.replace("waiting_for_edit_price_", "").split("__", 1)
         try:
             new_price = float(text.strip())
             if new_price < 0:
@@ -1732,60 +1757,50 @@ def handle_all_messages(message):
                 if isinstance(c_obj, dict):
                     c_obj["price"] = new_price
                     save_inventory()
-                    msg = f"✅ Price for {country_name} updated to ${new_price:.2f}!"
-                else:
-                    msg = "❌ Country not found."
-            bot.send_message(message.chat.id, msg, reply_markup=get_admin_country_folder_keyboard(user_id))
+            bot.send_message(message.chat.id, f"✅ <b>{country_name}</b> → <b>${new_price:.2f}</b>", parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         except ValueError:
-            bot.send_message(message.chat.id, "❌ Invalid price! Please enter a valid number (e.g., 1.50 or 2):")
+            bot.send_message(message.chat.id, "❌ Invalid price!")
         user_states.pop(user_id, None)
         return
 
     if state.startswith("waiting_for_rename_country_") and is_admin(user_id):
-        rest = state.replace("waiting_for_rename_country_", "")
-        region_key, old_country = rest.split("__", 1)
+        region_key, old_country = state.replace("waiting_for_rename_country_", "").split("__", 1)
         new_country = strip_leading_flag(text.strip()).capitalize()
         with state_lock:
             items = get_region_items(region_key, create_if_missing=False)
-            if new_country in items and new_country != old_country:
-                msg = f"⚠️ Country {new_country} already exists in this region!"
-            elif old_country in items:
+            if old_country in items:
                 country_obj = items.pop(old_country)
                 if isinstance(country_obj, dict):
-                    names = country_obj.setdefault("names", {})
-                    names["en"] = new_country
-                    names["zh"] = format_country_display_name(new_country, new_country, "zh")
+                    country_obj.setdefault("names", {})["en"] = new_country
+                    country_obj["names"]["zh"] = format_country_display_name(new_country, new_country, "zh")
                     c_code = country_obj.get("code", "")
                 else:
                     c_code = ""
                 target_region = detect_region_for_country(new_country, c_code, fallback_region=region_key)
-                target_items = get_region_items(target_region, create_if_missing=True)
-                target_items[new_country] = country_obj
+                get_region_items(target_region, create_if_missing=True)[new_country] = country_obj
                 reorganize_inventory_by_region(product_inventory)
                 save_inventory()
-                msg = f"✅ Renamed {old_country} → {new_country} (Region: {target_region})!"
-            else:
-                msg = "❌ Country not found."
-        bot.send_message(message.chat.id, msg, reply_markup=get_admin_country_folder_keyboard(user_id))
         user_states.pop(user_id, None)
+        bot.send_message(message.chat.id, f"✅ {old_country} → <b>{new_country}</b>", parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         return
 
     if state == "waiting_for_broadcast_message" and is_admin(user_id):
         user_states.pop(user_id, None)
-        success_count = 0
-        fail_count = 0
-        bot.send_message(message.chat.id, "⏳ Broadcasting message to all users, please wait...")
-        for uid in list(all_users):
-            try:
-                bot.copy_message(chat_id=uid, from_chat_id=message.chat.id, message_id=message.message_id)
-                success_count += 1
-            except Exception:
-                fail_count += 1
-        bot.send_message(
-            message.chat.id,
-            f"✅ Broadcast Completed!\n\n👥 Successfully sent: {success_count} users\n❌ Failed (Blocked bot): {fail_count} users",
-            reply_markup=get_main_menu_keyboard(user_id),
-        )
+        src_chat, src_msg = message.chat.id, message.message_id
+        user_ids_snapshot = list(all_users)
+        bot.send_message(src_chat, f"⚡ Broadcasting to <b>{len(user_ids_snapshot)}</b> users...", parse_mode="HTML")
+
+        def _run_broadcast():
+            ok = fail = 0
+            for uid in user_ids_snapshot:
+                try:
+                    bot.copy_message(chat_id=uid, from_chat_id=src_chat, message_id=src_msg)
+                    ok += 1
+                except Exception:
+                    fail += 1
+            bot.send_message(src_chat, f"✅ Broadcast done: 🟢 <b>{ok}</b> · 🔴 <b>{fail}</b>", parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
+
+        update_executor.submit(_run_broadcast)
         return
 
     if state == "waiting_for_zip_2fa" and is_admin(user_id):
@@ -1793,105 +1808,62 @@ def handle_all_messages(message):
         target = temp_admin_data.get(user_id)
         raw_zip_bytes = temp_admin_data.get(f"zip_bytes_{user_id}")
         if isinstance(target, dict) and raw_zip_bytes and tfa_code:
-            region_key = target.get("region")
-            country_name = target.get("country")
-            _, c_obj = find_country_in_regions(country_name, preferred_region=region_key)
+            _, c_obj = find_country_in_regions(target.get("country"), preferred_region=target.get("region"))
             if isinstance(c_obj, dict):
-                zip_bytes = io.BytesIO(raw_zip_bytes)
                 try:
-                    with pyzipper.AESZipFile(zip_bytes, "r") as zf:
+                    with pyzipper.AESZipFile(io.BytesIO(raw_zip_bytes), "r") as zf:
                         zf.setpassword(tfa_code.encode("utf-8"))
-                        file_list = zf.namelist()
-                        valid_files = [f for f in file_list if not f.endswith("/")]
-                        if not valid_files:
-                            bot.send_message(message.chat.id, "❌ The ZIP archive contains no valid files.", reply_markup=get_admin_panel_keyboard(user_id))
-                        else:
+                        valid_files = [f for f in zf.namelist() if not f.endswith("/")]
+                        if valid_files:
                             with state_lock:
-                                c_obj.setdefault("zip_files", [])
-                                zip_b64 = base64.b64encode(raw_zip_bytes).decode("utf-8")
-                                c_obj["zip_files"].append({
-                                    "zip_b64": zip_b64,
+                                c_obj.setdefault("zip_files", []).append({
+                                    "zip_b64": base64.b64encode(raw_zip_bytes).decode("utf-8"),
                                     "2fa": tfa_code,
                                     "extracted_files": valid_files,
                                 })
-                                saved = save_inventory()
-                            if saved:
-                                bot.send_message(
-                                    message.chat.id,
-                                    f"✅ Added & saved ZIP stock for {country_name}!\n📁 Files: {len(valid_files)}\n🔐 2FA: {tfa_code}",
-                                    reply_markup=get_admin_panel_keyboard(user_id),
-                                )
-                            else:
-                                bot.send_message(message.chat.id, "⚠️ Stock added in memory but failed to save to Firebase!", reply_markup=get_admin_panel_keyboard(user_id))
+                                save_inventory()
+                            bot.send_message(message.chat.id, f"✅ Added <b>{len(valid_files)}</b> items!", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
                 except Exception as e:
-                    bot.send_message(message.chat.id, f"❌ Password Error!\n{str(e)}", reply_markup=get_admin_panel_keyboard(user_id))
+                    bot.send_message(message.chat.id, f"❌ ZIP error: {e}", reply_markup=get_admin_panel_keyboard(user_id))
         user_states.pop(user_id, None)
         temp_admin_data.pop(user_id, None)
         temp_admin_data.pop(f"zip_bytes_{user_id}", None)
         return
 
-    # 3. User Input States
     if state.startswith("waiting_for_txid_"):
         order_id = state.replace("waiting_for_txid_", "")
-        trx_text_clean = text.strip() if text else ""
-
+        trx_clean = text.strip() if text else ""
         with state_lock:
-            if trx_text_clean:
-                if trx_text_clean.lower() in used_txids:
+            if trx_clean:
+                if trx_clean.lower() in used_txids:
                     bot.send_message(message.chat.id, t["txid_used"])
                     return
-                used_txids.add(trx_text_clean.lower())
+                used_txids.add(trx_clean.lower())
                 save_used_txids()
-
             order_meta = temp_admin_data.get(f"order_meta_{order_id}", {})
             dep_amt = float(order_meta.get("amount", user_amounts.get(user_id, get_min_deposit_any())))
             dep_id = f"dep_{user_id}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
-            dep_data = {
-                "user_id": user_id,
-                "amount": dep_amt,
-                "order_id": order_id,
-                "txid": trx_text_clean,
-                "method": order_meta.get("method", "USDT"),
-            }
+            dep_data = {"user_id": user_id, "amount": dep_amt, "order_id": order_id, "txid": trx_clean}
             pending_deposits[dep_id] = dep_data
             save_pending_deposit(dep_id, dep_data)
-
         user_states.pop(user_id, None)
-
-        user_name = message.from_user.first_name or "N/A"
-        username = f"@{message.from_user.username}" if message.from_user.username else "N/A"
-
         admin_markup = types.InlineKeyboardMarkup(row_width=2)
         admin_markup.add(
-            types.InlineKeyboardButton("✅ Accept", callback_data=f"dep_accept_{dep_id}"),
-            types.InlineKeyboardButton("❌ Reject", callback_data=f"dep_reject_{dep_id}"),
+            types.InlineKeyboardButton("✅🟢 Accept", callback_data=f"dep_accept_{dep_id}"),
+            types.InlineKeyboardButton("❌🔴 Reject", callback_data=f"dep_reject_{dep_id}"),
         )
-
-        trx_info = trx_text_clean if trx_text_clean else "Screenshot / Media"
-        admin_notification = (
-            f"💰 New Deposit Request!\n"
-            f"──────────────────────\n"
-            f"👤 User: {user_name} ({username})\n"
-            f"🆔 User ID: {user_id}\n"
-            f"📦 Order ID: {order_id}\n"
-            f"💵 Amount: ${dep_amt:.2f}\n"
-            f"Trx: {trx_info}\n"
-            f"──────────────────────\n"
-            f"Click buttons below to Accept or Reject:"
-        )
+        notif = f"💎 <b>Deposit</b> · <code>{user_id}</code> · <b>${dep_amt:.2f}</b>\nOrder: <code>{order_id}</code>\nTxID: <code>{trx_clean or 'MEDIA'}</code>"
         for adm_id in ADMIN_IDS:
             try:
                 bot.copy_message(chat_id=adm_id, from_chat_id=message.chat.id, message_id=message.message_id)
-                bot.send_message(adm_id, admin_notification, reply_markup=admin_markup)
-            except Exception as e:
-                print(f"Failed to send proof to admin {adm_id}: {e}")
-
+                bot.send_message(adm_id, notif, parse_mode="HTML", reply_markup=admin_markup)
+            except Exception:
+                pass
         bot.send_message(message.chat.id, t["proof_sent"], reply_markup=get_main_menu_keyboard(user_id))
         return
 
     if state.startswith("waiting_for_custom_qty_"):
-        rest = state.replace("waiting_for_custom_qty_", "")
-        region_key, item_key = rest.split("__", 1)
+        region_key, item_key = state.replace("waiting_for_custom_qty_", "").split("__", 1)
         try:
             qty = int(text.strip())
             if qty <= 0:
@@ -1912,11 +1884,9 @@ def handle_all_messages(message):
                 return
             user_amounts[user_id] = custom_amount
             user_states[user_id] = "waiting_for_payment_method"
-            payment_text = t["selected_amount_pay"].format(amount=custom_amount)
-            bot.send_message(message.chat.id, payment_text, reply_markup=get_payment_methods_keyboard(user_id))
+            bot.send_message(message.chat.id, t["selected_amount_pay"].format(amount=custom_amount), parse_mode="HTML", reply_markup=get_payment_methods_keyboard(user_id))
         except ValueError:
             bot.send_message(message.chat.id, t["invalid_amount"])
-        return
 
 
 def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
@@ -1929,119 +1899,64 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
         if not c_data:
             bot.send_message(chat_id, t["product_not_found"])
             return
-
-        try:
-            price_per_unit = float(c_data.get("price", 1.00))
-        except (TypeError, ValueError):
-            price_per_unit = 1.00
+        price_per_unit = float(c_data.get("price", 1.00))
         zip_list = c_data.get("zip_files", [])
         accounts_list = c_data.get("accounts", [])
-
-        zip_total_files = sum(len(zf.get("extracted_files", [])) for zf in zip_list if isinstance(zf, dict))
-        total_stock = len(accounts_list) + zip_total_files
+        total_stock = len(accounts_list) + sum(len(zf.get("extracted_files", [])) for zf in zip_list if isinstance(zf, dict))
         if total_stock < qty:
-            bot.send_message(chat_id, t["insufficient_stock"].format(stock=total_stock), reply_markup=get_main_menu_keyboard(user_id))
+            bot.send_message(chat_id, t["insufficient_stock"].format(stock=total_stock), parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
             return
-
         total_price = round(price_per_unit * qty, 2)
-        user_balance = user_balances.get(user_id, 0.00)
-        if user_balance < total_price:
-            bot.send_message(
-                chat_id,
-                t["insufficient_balance"].format(required=total_price, balance=user_balance),
-                reply_markup=get_main_menu_keyboard(user_id),
-            )
+        if user_balances.get(user_id, 0.0) < total_price:
+            bot.send_message(chat_id, t["insufficient_balance"].format(required=total_price, balance=user_balances.get(user_id, 0.0)), parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
             return
 
         snapshot_inventory = copy.deepcopy(product_inventory)
         snapshot_balance = user_balances.get(user_id, 0.0)
         snapshot_purchases = copy.deepcopy(user_purchases.get(user_id, []))
-
-        _, target_c_data = find_country_in_regions(item_key, preferred_region=found_region)
-        zip_list = target_c_data.get("zip_files", [])
-        accounts_list = target_c_data.get("accounts", [])
-
-        flag = get_country_flag(item_key, target_c_data.get("code", ""))
-        raw_c_name = target_c_data.get("names", {}).get(lang_code, item_key) if isinstance(target_c_data.get("names"), dict) else item_key
-        display_country_name = format_country_display_name(item_key, raw_c_name, lang_code)
-        clean_en_name = format_country_display_name(item_key, item_key, "en")
-        delivered_count = 0
+        flag = get_country_flag(item_key, c_data.get("code", ""))
+        raw_name = c_data.get("names", {}).get(lang_code, item_key) if isinstance(c_data.get("names"), dict) else item_key
+        display_name = format_country_display_name(item_key, raw_name, lang_code)
+        clean_en = format_country_display_name(item_key, item_key, "en")
+        delivered = 0
 
         for _ in range(qty):
             try:
-                while len(zip_list) > 0 and len(zip_list[0].get("extracted_files", [])) == 0:
+                while zip_list and len(zip_list[0].get("extracted_files", [])) == 0:
                     zip_list.pop(0)
-
-                if len(zip_list) > 0:
+                if zip_list:
                     zip_item = zip_list[0]
-                    orig_zip_bytes = base64.b64decode(zip_item["zip_b64"]) if "zip_b64" in zip_item else bytes(zip_item["zip_bytes"])
+                    orig_zip = base64.b64decode(zip_item["zip_b64"]) if "zip_b64" in zip_item else bytes(zip_item["zip_bytes"])
                     tfa_code = zip_item["2fa"]
-                    files_in_zip = zip_item["extracted_files"]
-                    target_file_name = files_in_zip[0]
-
-                    single_zip_buffer = io.BytesIO()
-                    with pyzipper.AESZipFile(single_zip_buffer, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as new_zip:
-                        new_zip.setpassword(tfa_code.encode("utf-8"))
-                        with pyzipper.AESZipFile(io.BytesIO(orig_zip_bytes), "r") as orig_zip:
-                            orig_zip.setpassword(tfa_code.encode("utf-8"))
-                            file_data = orig_zip.read(target_file_name)
-                            new_zip.writestr(os.path.basename(target_file_name), file_data)
-                    single_zip_buffer.seek(0)
-
-                    files_in_zip.pop(0)
-                    if len(files_in_zip) == 0:
+                    target_file = zip_item["extracted_files"].pop(0)
+                    if not zip_item["extracted_files"]:
                         zip_list.pop(0)
-
+                    buf = io.BytesIO()
+                    with pyzipper.AESZipFile(buf, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as nz:
+                        nz.setpassword(tfa_code.encode("utf-8"))
+                        with pyzipper.AESZipFile(io.BytesIO(orig_zip), "r") as oz:
+                            oz.setpassword(tfa_code.encode("utf-8"))
+                            nz.writestr(os.path.basename(target_file), oz.read(target_file))
+                    buf.seek(0)
                     user_balances[user_id] = round(user_balances.get(user_id, 0.0) - price_per_unit, 2)
-                    purchase_text = f"Bought {found_region}/{clean_en_name} (ZIP) for ${price_per_unit:.2f}"
-                    user_purchases.setdefault(user_id, []).append({
-                        "text": purchase_text,
-                        "qty": 1,
-                        "amount": round(float(price_per_unit), 2),
-                        "timestamp": time.time(),
-                    })
-                    delivered_count += 1
-
-                    file_short_name = os.path.basename(target_file_name)
-                    caption_txt = t["deliver_zip_caption"].format(
-                        flag=flag, name=display_country_name, file=file_short_name,
-                        tfa=tfa_code, price=price_per_unit, balance=user_balances[user_id],
-                    )
-                    bot.send_document(
-                        chat_id,
-                        document=single_zip_buffer,
-                        visible_file_name=f"{display_country_name}_{file_short_name}.zip",
-                        caption=caption_txt,
-                    )
-                elif len(accounts_list) > 0:
-                    purchased_item = accounts_list.pop(0)
-                    acc_num = purchased_item.get("number", "N/A")
-                    acc_2fa = purchased_item.get("2fa", "N/A")
-
+                    user_purchases.setdefault(user_id, []).append({"text": f"Bought {found_region}/{clean_en} (ZIP) ${price_per_unit:.2f}", "qty": 1, "amount": price_per_unit, "timestamp": time.time()})
+                    delivered += 1
+                    short = os.path.basename(target_file)
+                    bot.send_document(chat_id, document=buf, visible_file_name=f"{display_name}_{short}.zip", caption=t["deliver_zip_caption"].format(flag=flag, name=display_name, file=short, tfa=tfa_code, price=price_per_unit, balance=user_balances[user_id]), parse_mode="HTML")
+                elif accounts_list:
+                    acc = accounts_list.pop(0)
                     user_balances[user_id] = round(user_balances.get(user_id, 0.0) - price_per_unit, 2)
-                    purchase_text = f"Bought {found_region}/{clean_en_name}: {acc_num} for ${price_per_unit:.2f}"
-                    user_purchases.setdefault(user_id, []).append({
-                        "text": purchase_text,
-                        "qty": 1,
-                        "amount": round(float(price_per_unit), 2),
-                        "timestamp": time.time(),
-                    })
-                    delivered_count += 1
-
-                    success_text = t["deliver_acc_text"].format(
-                        flag=flag, name=display_country_name, num=acc_num,
-                        tfa=acc_2fa, price=price_per_unit, balance=user_balances[user_id],
-                    )
-                    bot.send_message(chat_id, success_text)
+                    user_purchases.setdefault(user_id, []).append({"text": f"Bought {found_region}/{clean_en}: {acc.get('number','N/A')} ${price_per_unit:.2f}", "qty": 1, "amount": price_per_unit, "timestamp": time.time()})
+                    delivered += 1
+                    bot.send_message(chat_id, t["deliver_acc_text"].format(flag=flag, name=display_name, num=acc.get("number", "N/A"), tfa=acc.get("2fa", "N/A"), price=price_per_unit, balance=user_balances[user_id]), parse_mode="HTML")
             except Exception as e:
-                print(f"Error in delivering product: {e}")
                 product_inventory = snapshot_inventory
                 user_balances[user_id] = snapshot_balance
                 user_purchases[user_id] = snapshot_purchases
                 bot.send_message(chat_id, t["deliver_err"].format(err=str(e)))
                 return
 
-        if delivered_count > 0:
+        if delivered > 0:
             save_user_data(user_id)
             save_inventory()
 
@@ -2050,470 +1965,231 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
 def handle_inline_clicks(call):
     user_id = call.from_user.id
     ensure_user_registered(user_id)
-
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
+    data = call.data
 
-    # Region & Country folder handlers
-    if call.data == "admin_region_folder":
-        if not is_admin(user_id):
-            return
-        bot.answer_callback_query(call.id, "Region Folder")
-        try:
-            bot.edit_message_text(
-                "📁 Region Settings\n\nChoose an option below:",
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=get_admin_region_folder_keyboard(user_id),
-            )
-        except Exception:
-            pass
-        return
-
-    if call.data == "admin_resync_regions":
-        if not is_admin(user_id):
-            return
+    if data == "admin_resync_regions" and is_admin(user_id):
         with state_lock:
             reorganize_inventory_by_region(product_inventory)
-            saved = save_inventory()
-        bot.answer_callback_query(call.id, "Regions Re-synced!" if saved else "Re-synced (save failed)", show_alert=True)
-        try:
-            bot.edit_message_text(
-                "📁 Region Settings\n\n✅ All countries have been auto-sorted into their regions.",
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=get_admin_region_folder_keyboard(user_id),
-            )
-        except Exception:
-            pass
+            save_inventory()
+        bot.answer_callback_query(call.id, "⚡ Auto-sorted!", show_alert=True)
+        bot.edit_message_text("📁🌈 <b>Region Settings</b>\n✅ Sorted!", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_region_folder_keyboard(user_id))
         return
 
-    if call.data == "admin_country_folder":
-        if not is_admin(user_id):
-            return
-        bot.answer_callback_query(call.id, "Country Folder")
-        try:
-            bot.edit_message_text(
-                "📁 Country Settings\n\nChoose an option below:",
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=get_admin_country_folder_keyboard(user_id),
-            )
-        except Exception:
-            pass
+    if data == "admin_region_folder" and is_admin(user_id):
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("📁🌈 <b>Region Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_region_folder_keyboard(user_id))
         return
 
-    # Address folder handlers
-    if call.data == "admin_address_folder":
-        if not is_admin(user_id):
-            return
-        bot.answer_callback_query(call.id, "Address Settings")
-        try:
-            bot.edit_message_text(
-                get_admin_address_folder_text(),
-                call.message.chat.id,
-                call.message.message_id,
-                parse_mode="HTML",
-                reply_markup=get_admin_address_folder_keyboard(),
-            )
-        except Exception:
-            bot.send_message(
-                call.message.chat.id,
-                get_admin_address_folder_text(),
-                parse_mode="HTML",
-                reply_markup=get_admin_address_folder_keyboard(),
-            )
+    if data == "admin_country_folder" and is_admin(user_id):
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🌍🌈 <b>Country Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         return
 
-    if call.data == "admin_change_trc20":
-        if not is_admin(user_id):
-            return
-        user_states[user_id] = "waiting_for_new_trc20"
-        bot.answer_callback_query(call.id, "Change TRC20 Address")
-        try:
-            bot.edit_message_text(
-                f"🏦 Change USDT (TRC20) Address\n\nCurrent: <code>{USDT_TRC20_ADDRESS}</code>\n\nSend the new TRC20 address (or /cancel):",
-                call.message.chat.id,
-                call.message.message_id,
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
+    if data == "admin_address_folder" and is_admin(user_id):
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(get_admin_address_folder_text(), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_address_folder_keyboard())
         return
 
-    if call.data == "admin_change_bep20":
-        if not is_admin(user_id):
-            return
-        user_states[user_id] = "waiting_for_new_bep20"
-        bot.answer_callback_query(call.id, "Change BEP20 Address")
-        try:
-            bot.edit_message_text(
-                f"🏦 Change USDT (BEP20) Address\n\nCurrent: <code>{USDT_BEP20_ADDRESS}</code>\n\nSend the new BEP20 address (or /cancel):",
-                call.message.chat.id,
-                call.message.message_id,
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
+    if data in {"admin_change_trc20", "admin_change_bep20", "admin_change_trc20_min", "admin_change_bep20_min"} and is_admin(user_id):
+        mapping = {
+            "admin_change_trc20": ("waiting_for_new_trc20", "🏦 Send TRC20 address:"),
+            "admin_change_bep20": ("waiting_for_new_bep20", "🏦 Send BEP20 address:"),
+            "admin_change_trc20_min": ("waiting_for_new_trc20_min", "💵 Send TRC20 min USDT:"),
+            "admin_change_bep20_min": ("waiting_for_new_bep20_min", "💵 Send BEP20 min USDT:"),
+        }
+        st, prompt = mapping[data]
+        user_states[user_id] = st
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(prompt, call.message.chat.id, call.message.message_id)
         return
 
-    if call.data == "admin_change_trc20_min":
-        if not is_admin(user_id):
-            return
-        user_states[user_id] = "waiting_for_new_trc20_min"
-        bot.answer_callback_query(call.id, "Change TRC20 Min USDT")
-        try:
-            bot.edit_message_text(
-                f"💵 Change TRC20 Minimum Deposit (USDT)\n\nCurrent: <b>${MIN_DEPOSIT_TRC20:.2f} USDT</b>\n\nSend the new minimum USDT amount for TRC20 (e.g., 2 or 5, or /cancel):",
-                call.message.chat.id,
-                call.message.message_id,
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
-        return
-
-    if call.data == "admin_change_bep20_min":
-        if not is_admin(user_id):
-            return
-        user_states[user_id] = "waiting_for_new_bep20_min"
-        bot.answer_callback_query(call.id, "Change BEP20 Min USDT")
-        try:
-            bot.edit_message_text(
-                f"💵 Change BEP20 Minimum Deposit (USDT)\n\nCurrent: <b>${MIN_DEPOSIT_BEP20:.2f} USDT</b>\n\nSend the new minimum USDT amount for BEP20 (e.g., 2 or 5, or /cancel):",
-                call.message.chat.id,
-                call.message.message_id,
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
-        return
-
-    if call.data == "admin_change_support":
-        if not is_admin(user_id):
-            return
+    if data == "admin_change_support" and is_admin(user_id):
         user_states[user_id] = "waiting_for_new_support_username"
-        bot.answer_callback_query(call.id, "Change Support Username")
-        try:
-            bot.edit_message_text("📞 Change Support Username\n\nPlease send support username(s) (e.g., @yanzu555888 @btc88oo):", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🎧 Send support usernames:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data.startswith("dep_accept_") or call.data.startswith("dep_reject_"):
-        if not is_admin(user_id):
-            bot.answer_callback_query(call.id, "Unauthorized", show_alert=True)
-            return
-
-        action = "accept" if call.data.startswith("dep_accept_") else "reject"
-        dep_id = call.data[len("dep_accept_"):] if action == "accept" else call.data[len("dep_reject_"):]
-
+    if (data.startswith("dep_accept_") or data.startswith("dep_reject_")) and is_admin(user_id):
+        action = "accept" if data.startswith("dep_accept_") else "reject"
+        dep_id = data[len("dep_accept_"):] if action == "accept" else data[len("dep_reject_"):]
         with state_lock:
-            if dep_id in pending_deposits:
-                dep_info = pending_deposits.pop(dep_id)
+            dep_info = pending_deposits.pop(dep_id, None)
+            if dep_info:
                 remove_pending_deposit(dep_id)
-                target_uid = int(dep_info["user_id"])
-                amount = float(dep_info["amount"])
-                order_id = dep_info["order_id"]
-                target_t = LANG[get_lang(target_uid)]
-
+                uid = int(dep_info["user_id"])
+                amt = float(dep_info["amount"])
+                oid = dep_info["order_id"]
+                tt = LANG[get_lang(uid)]
                 if action == "accept":
-                    old_bal = user_balances.get(target_uid, 0.0)
-                    user_balances[target_uid] = round(old_bal + amount, 2)
-                    user_deposits.setdefault(target_uid, []).append({
-                        "text": f"Deposited ${amount:.2f} (Order: {order_id})",
-                        "timestamp": time.time(),
-                    })
-                    save_user_data(target_uid)
-
-                    bot.answer_callback_query(call.id, "Deposit Accepted & Credited!", show_alert=True)
+                    user_balances[uid] = round(user_balances.get(uid, 0.0) + amt, 2)
+                    user_deposits.setdefault(uid, []).append({"text": f"Deposited ${amt:.2f} ({oid})", "timestamp": time.time()})
+                    save_user_data(uid)
+                    bot.answer_callback_query(call.id, "✅ Credited!", show_alert=True)
+                    bot.edit_message_text(f"✅🟢 Approved <b>${amt:.2f}</b> → <code>{uid}</code>", call.message.chat.id, call.message.message_id, parse_mode="HTML")
                     try:
-                        bot.edit_message_text(f"✅ Deposit Accepted!\nOrder ID: {order_id}\nCredited Amount: ${amount:.2f} to User {target_uid}", call.message.chat.id, call.message.message_id)
-                    except Exception:
-                        pass
-                    try:
-                        bot.send_message(target_uid, target_t["dep_accepted_user"].format(amount=amount))
+                        bot.send_message(uid, tt["dep_accepted_user"].format(amount=amt), parse_mode="HTML")
                     except Exception:
                         pass
                 else:
-                    txid_val = dep_info.get("txid", "")
-                    if txid_val and txid_val.lower() in used_txids:
-                        used_txids.remove(txid_val.lower())
+                    tx = dep_info.get("txid", "")
+                    if tx and tx.lower() in used_txids:
+                        used_txids.remove(tx.lower())
                         save_used_txids()
-
-                    bot.answer_callback_query(call.id, "Deposit Rejected!", show_alert=True)
+                    bot.answer_callback_query(call.id, "❌ Rejected!", show_alert=True)
+                    bot.edit_message_text(f"❌🔴 Rejected <code>{oid}</code>", call.message.chat.id, call.message.message_id, parse_mode="HTML")
                     try:
-                        bot.edit_message_text(f"❌ Deposit Rejected!\nOrder ID: {order_id} for User {target_uid}", call.message.chat.id, call.message.message_id)
-                    except Exception:
-                        pass
-                    try:
-                        bot.send_message(target_uid, target_t["dep_rejected_user"].format(order_id=order_id))
+                        bot.send_message(uid, tt["dep_rejected_user"].format(order_id=oid), parse_mode="HTML")
                     except Exception:
                         pass
             else:
-                bot.answer_callback_query(call.id, "Request already processed or expired!", show_alert=True)
+                bot.answer_callback_query(call.id, "Already processed!", show_alert=True)
         return
 
-    if call.data.startswith("send_order_id_"):
-        order_id = call.data.replace("send_order_id_", "")
-        user_states[user_id] = f"waiting_for_txid_{order_id}"
+    if data.startswith("send_order_id_"):
+        oid = data.replace("send_order_id_", "")
+        user_states[user_id] = f"waiting_for_txid_{oid}"
         bot.answer_callback_query(call.id)
-        prompt_text = t["txid_prompt"].format(order_id=order_id)
-        try:
-            bot.edit_message_text(prompt_text, call.message.chat.id, call.message.message_id)
-        except Exception:
-            bot.send_message(call.message.chat.id, prompt_text)
+        bot.edit_message_text(t["txid_prompt"].format(order_id=oid), call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
 
-    # Management handlers
-    if call.data == "admin_management":
-        if not is_admin(user_id):
-            bot.answer_callback_query(call.id, "Unauthorized", show_alert=True)
-            return
-        bot.answer_callback_query(call.id, "Management")
-        total_users = len(all_users)
-        text = f"👥 Management\n──────────────────────\n👥 Total Users: {total_users}\n──────────────────────\nSelect option below:"
-        try:
-            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=get_management_keyboard(user_id))
-        except Exception:
-            bot.send_message(call.message.chat.id, text, reply_markup=get_management_keyboard(user_id))
+    if data == "admin_management" and is_admin(user_id):
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"👥🌈 <b>Users: {len(all_users)}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_management_keyboard(user_id))
         return
 
-    if call.data.startswith("mgmt_users_"):
-        if not is_admin(user_id):
-            return
-        page = int(call.data.replace("mgmt_users_", "")) if call.data.replace("mgmt_users_", "").isdigit() else 0
-        bot.answer_callback_query(call.id, f"Page {page + 1}")
-        markup, total_pages, total = get_users_list_keyboard(page)
-        text = f"👥 All Users List\n──────────────────────\nTotal Users: {total}\nClick a user to edit balance:"
-        try:
-            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+    if data.startswith("mgmt_users_") and is_admin(user_id):
+        page = int(data.replace("mgmt_users_", ""))
+        markup, _, total = get_users_list_keyboard(page)
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"👥 <b>Total: {total}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
-    if call.data == "mgmt_search_user":
-        if not is_admin(user_id):
-            return
+    if data == "mgmt_search_user" and is_admin(user_id):
         user_states[user_id] = "waiting_for_mgmt_search"
-        bot.answer_callback_query(call.id, "Search User")
-        try:
-            bot.edit_message_text("🔍 Search User\n\nPlease send User ID (e.g., 123456789):", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🔍 Send User ID:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data == "mgmt_top_balance":
-        if not is_admin(user_id):
-            return
-        bot.answer_callback_query(call.id, "Top Balance")
+    if data == "mgmt_top_balance" and is_admin(user_id):
         top = sorted(all_users, key=lambda u: user_balances.get(int(u), 0.0), reverse=True)[:10]
         markup = types.InlineKeyboardMarkup(row_width=1)
         for uid in top:
-            bal = user_balances.get(int(uid), 0.0)
-            markup.add(types.InlineKeyboardButton(f"👤 {uid} | 💰 ${bal:.2f}", callback_data=f"mgmt_user_{uid}"))
-        markup.add(types.InlineKeyboardButton("🔙 Back to Management", callback_data="admin_management"))
-        try:
-            bot.edit_message_text("💰 Top 10 Balance Users:", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+            markup.add(types.InlineKeyboardButton(f"💎 {uid} · ${user_balances.get(int(uid), 0.0):.2f}", callback_data=f"mgmt_user_{uid}"))
+        markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="admin_management"))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("💎🌈 <b>Top Balances</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
-    if call.data.startswith("mgmt_user_"):
-        if not is_admin(user_id):
-            return
-        target_uid = int(call.data.replace("mgmt_user_", ""))
-        bot.answer_callback_query(call.id, f"User {target_uid}")
-        try:
-            bot.edit_message_text(get_user_detail_text(target_uid), call.message.chat.id, call.message.message_id, reply_markup=get_user_detail_keyboard(target_uid))
-        except Exception:
-            bot.send_message(call.message.chat.id, get_user_detail_text(target_uid), reply_markup=get_user_detail_keyboard(target_uid))
+    if data.startswith("mgmt_user_") and is_admin(user_id):
+        uid = int(data.replace("mgmt_user_", ""))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(get_user_detail_text(uid), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_user_detail_keyboard(uid))
         return
 
-    if call.data.startswith("mgmt_bal_add_") or call.data.startswith("mgmt_bal_sub_") or call.data.startswith("mgmt_bal_set_"):
-        if not is_admin(user_id):
-            return
-        rest = call.data.replace("mgmt_bal_", "")
-        action, target_uid = rest.split("_")
-        user_states[user_id] = f"waiting_for_mgmt_bal_{action}_{target_uid}"
-        old_bal = user_balances.get(int(target_uid), 0.0)
-        label = {"add": "➕ Add Balance", "sub": "➖ Subtract Balance", "set": "✏️ Set Balance"}[action]
-        bot.answer_callback_query(call.id, label)
-        try:
-            bot.edit_message_text(f"{label}\n\n👤 User ID: {target_uid}\n💰 Current Balance: ${old_bal:.2f}\n\nPlease send amount (e.g., 10):", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+    if (data.startswith("mgmt_bal_add_") or data.startswith("mgmt_bal_sub_") or data.startswith("mgmt_bal_set_")) and is_admin(user_id):
+        action, uid = data.replace("mgmt_bal_", "").split("_")
+        user_states[user_id] = f"waiting_for_mgmt_bal_{action}_{uid}"
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"💎 Send amount for <code>{uid}</code>:", call.message.chat.id, call.message.message_id, parse_mode="HTML")
         return
 
-    if call.data.startswith("mgmt_bal_reset_"):
-        if not is_admin(user_id):
-            return
-        target_uid = int(call.data.replace("mgmt_bal_reset_", ""))
+    if data.startswith("mgmt_bal_reset_") and is_admin(user_id):
+        uid = int(data.replace("mgmt_bal_reset_", ""))
         with state_lock:
-            old_bal = user_balances.get(target_uid, 0.0)
-            user_balances[target_uid] = 0.0
-            save_user_data(target_uid)
-        bot.answer_callback_query(call.id, "Balance Reset to $0", show_alert=True)
-        try:
-            bot.edit_message_text(f"✅ Balance Reset!\n\n👤 User ID: {target_uid}\n💰 Old: ${old_bal:.2f} → New: $0.00", call.message.chat.id, call.message.message_id, reply_markup=get_user_detail_keyboard(target_uid))
-        except Exception:
-            pass
+            user_balances[uid] = 0.0
+            save_user_data(uid)
+        bot.answer_callback_query(call.id, "Reset!", show_alert=True)
+        bot.edit_message_text(get_user_detail_text(uid), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_user_detail_keyboard(uid))
         return
 
-    if call.data.startswith("mgmt_hist_pur_"):
-        if not is_admin(user_id):
-            return
-        target_uid = int(call.data.replace("mgmt_hist_pur_", ""))
-        pur = user_purchases.get(target_uid, [])
-        txt = "\n".join([p.get("text", "") if isinstance(p, dict) else str(p) for p in pur[-20:]]) or "No purchases yet."
-        bot.answer_callback_query(call.id, "Purchase History")
-        markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("🔙 Back", callback_data=f"mgmt_user_{target_uid}"))
-        try:
-            bot.edit_message_text(f"📦 Purchase History - {target_uid}\n──────────────────────\n{txt}", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+    if data.startswith("mgmt_hist_pur_") and is_admin(user_id):
+        uid = int(data.replace("mgmt_hist_pur_", ""))
+        lines = [p.get("text", "") if isinstance(p, dict) else str(p) for p in user_purchases.get(uid, [])[-15:]]
+        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🔙 Back", callback_data=f"mgmt_user_{uid}"))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("📦 " + ("\n".join(lines) or "Empty"), call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("mgmt_hist_dep_"):
-        if not is_admin(user_id):
-            return
-        target_uid = int(call.data.replace("mgmt_hist_dep_", ""))
-        dep = user_deposits.get(target_uid, [])
-        txt = "\n".join([d.get("text", "") if isinstance(d, dict) else str(d) for d in dep[-20:]]) or "No deposits yet."
-        bot.answer_callback_query(call.id, "Deposit History")
-        markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("🔙 Back", callback_data=f"mgmt_user_{target_uid}"))
-        try:
-            bot.edit_message_text(f"💰 Deposit History - {target_uid}\n──────────────────────\n{txt}", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+    if data.startswith("mgmt_hist_dep_") and is_admin(user_id):
+        uid = int(data.replace("mgmt_hist_dep_", ""))
+        lines = [d.get("text", "") if isinstance(d, dict) else str(d) for d in user_deposits.get(uid, [])[-15:]]
+        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🔙 Back", callback_data=f"mgmt_user_{uid}"))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("💎 " + ("\n".join(lines) or "Empty"), call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data == "lang_toggle":
-        current_lang = user_languages.get(user_id, "en")
-        user_languages[user_id] = "zh" if current_lang == "en" else "en"
-        alert_text = "语言已成功切换为中文！" if user_languages[user_id] == "zh" else "Language successfully changed to English!"
+    if data == "lang_toggle":
+        user_languages[user_id] = "zh" if user_languages.get(user_id, "en") == "en" else "en"
         save_user_data(user_id)
-        bot.answer_callback_query(call.id, alert_text)
         lang_code = get_lang(user_id)
-        t = LANG[lang_code]
-        try:
-            bot.edit_message_text(t["language"], call.message.chat.id, call.message.message_id, reply_markup=get_language_keyboard(user_id))
-        except Exception:
-            pass
-        try:
-            updated_msg = "👇 菜单已更新：" if lang_code == "zh" else "👇 Menu updated:"
-            bot.send_message(call.message.chat.id, updated_msg, reply_markup=get_main_menu_keyboard(user_id))
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id, "⚡ OK!")
+        bot.edit_message_text(LANG[lang_code]["language"], call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_language_keyboard(user_id))
+        bot.send_message(call.message.chat.id, "👇", reply_markup=get_main_menu_keyboard(user_id))
         return
 
-    if call.data == "user_my_bills":
+    if data == "user_my_bills":
+        p_lines = [p.get("text", "") if isinstance(p, dict) else str(p) for p in user_purchases.get(user_id, [])[-8:]]
+        d_lines = [d.get("text", "") if isinstance(d, dict) else str(d) for d in user_deposits.get(user_id, [])[-8:]]
+        txt = f"🧾🌈 <b>Bills</b>\n📦 " + (" | ".join(p_lines) or "-") + "\n💎 " + (" | ".join(d_lines) or "-")
+        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(t["back"], callback_data="back_to_account"))
         bot.answer_callback_query(call.id)
-        purchases = user_purchases.get(user_id, [])
-        deposits = user_deposits.get(user_id, [])
-        p_lines = [p.get("text", "") if isinstance(p, dict) else str(p) for p in purchases[-10:]]
-        d_lines = [d.get("text", "") if isinstance(d, dict) else str(d) for d in deposits[-10:]]
-        p_block = "\n".join(p_lines) if p_lines else ("暂无购买记录" if lang_code == "zh" else "No purchases yet.")
-        d_block = "\n".join(d_lines) if d_lines else ("暂无充值记录" if lang_code == "zh" else "No deposits yet.")
-        bills_text = (
-            (f"🧾 我的账单\n\n📦 最近购买：\n{p_block}\n\n💰 最近充值：\n{d_block}")
-            if lang_code == "zh"
-            else (f"🧾 My Bills\n\n📦 Recent Purchases:\n{p_block}\n\n💰 Recent Deposits:\n{d_block}")
-        )
-        markup = types.InlineKeyboardMarkup(row_width=1)
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="back_to_account"))
-        try:
-            bot.edit_message_text(bills_text, call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            bot.send_message(call.message.chat.id, bills_text, reply_markup=markup)
+        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
-    if call.data == "back_to_account":
+    if data == "back_to_account":
         bot.answer_callback_query(call.id)
-        account_text = get_account_text(call.from_user, user_id, lang_code)
-        try:
-            bot.edit_message_text(account_text, call.message.chat.id, call.message.message_id, reply_markup=get_account_keyboard(user_id))
-        except Exception:
-            pass
+        bot.edit_message_text(get_account_text(call.from_user, user_id, lang_code), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_account_keyboard(user_id))
         return
 
-    # Region -> Country -> Quantity -> Purchase
-    if call.data.startswith("select_region_"):
-        region_key = call.data.replace("select_region_", "")
-        regions = get_regions_dict(create_if_missing=False)
-        r_data = regions.get(region_key, {})
-        region_label = get_region_display_text(region_key, r_data, lang_code)
-        bot.answer_callback_query(call.id, region_label)
-        try:
-            bot.edit_message_text(
-                t["region_countries"].format(region_name=region_label),
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=get_region_countries_keyboard(region_key, user_id),
-            )
-        except Exception:
-            pass
+    if data.startswith("select_region_"):
+        r_key = data.replace("select_region_", "")
+        r_data = get_regions_dict().get(r_key, {})
+        label = get_region_display_text(r_key, r_data, lang_code)
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["region_countries"].format(region_name=label), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_region_countries_keyboard(r_key, user_id))
         return
 
-    if call.data.startswith("select_country_"):
-        rest = call.data.replace("select_country_", "")
-        region_key, country = rest.split("__", 1)
-        items = get_region_items(region_key, create_if_missing=False)
-        c_data = items.get(country, {}) if isinstance(items.get(country), dict) else {}
-        try:
-            price = float(c_data.get("price", 1.00))
-        except (TypeError, ValueError):
-            price = 1.00
-        c_code = c_data.get("code", "")
-        flag = get_country_flag(country, c_code)
-        raw_c_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
-        clean_name = format_country_display_name(country, raw_c_name, lang_code)
-        bot.answer_callback_query(call.id, clean_name)
-        zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict))
-        stock_count = len(c_data.get("accounts", [])) + zip_stock_count
-        markup = types.InlineKeyboardMarkup(row_width=1)
-        markup.add(
+    if data.startswith("select_country_"):
+        region_key, country = data.replace("select_country_", "").split("__", 1)
+        c_data = get_region_items(region_key).get(country, {})
+        price = float(c_data.get("price", 1.0))
+        code = c_data.get("code", "")
+        flag = get_country_flag(country, code)
+        raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
+        name = format_country_display_name(country, raw_name, lang_code)
+        stock = len(c_data.get("accounts", [])) + sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict))
+        markup = types.InlineKeyboardMarkup(row_width=1).add(
             types.InlineKeyboardButton(t["select_qty_btn"], callback_data=f"buy_country_{region_key}__{country}"),
             types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
         )
-        try:
-            country_detail_text = t["country_detail"].format(flag=flag, name=clean_name, code=c_code, price=price, stock=stock_count)
-            bot.edit_message_text(country_detail_text, call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=name, code=code, price=price, stock=stock), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
-    if call.data.startswith("buy_country_"):
-        rest = call.data.replace("buy_country_", "")
-        region_key, country = rest.split("__", 1)
-        items = get_region_items(region_key, create_if_missing=False)
-        c_data = items.get(country, {}) if isinstance(items.get(country), dict) else {}
+    if data.startswith("buy_country_"):
+        region_key, country = data.replace("buy_country_", "").split("__", 1)
+        c_data = get_region_items(region_key).get(country, {})
         flag = get_country_flag(country, c_data.get("code", ""))
-        raw_c_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
-        clean_name = format_country_display_name(country, raw_c_name, lang_code)
-        bot.answer_callback_query(call.id, clean_name)
-        try:
-            proto_qty_text = t["qty_header"].format(flag=flag, name=clean_name)
-            bot.edit_message_text(proto_qty_text, call.message.chat.id, call.message.message_id, reply_markup=get_quantity_keyboard(region_key, country, user_id))
-        except Exception:
-            pass
+        raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
+        name = format_country_display_name(country, raw_name, lang_code)
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["qty_header"].format(flag=flag, name=name), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_quantity_keyboard(region_key, country, user_id))
         return
 
-    if call.data.startswith("qty_other_"):
-        token = call.data.replace("qty_other_", "")
+    if data.startswith("qty_other_"):
+        token = data.replace("qty_other_", "")
         user_states[user_id] = f"waiting_for_custom_qty_{token}"
         bot.answer_callback_query(call.id)
         bot.send_message(call.message.chat.id, t["enter_custom_qty"])
         return
 
-    if call.data.startswith("qty_"):
-        remainder = call.data.replace("qty_", "")
-        last_underscore = remainder.rfind("_")
-        token = remainder[:last_underscore]
-        qty = int(remainder[last_underscore + 1:])
-        region_key, item_key = token.split("__", 1)
+    if data.startswith("qty_"):
+        rem = data.replace("qty_", "")
+        idx = rem.rfind("_")
+        region_key, item_key = rem[:idx].split("__", 1)
+        qty = int(rem[idx + 1:])
         bot.answer_callback_query(call.id)
         try:
             bot.delete_message(call.message.chat.id, call.message.message_id)
@@ -2522,338 +2198,196 @@ def handle_inline_clicks(call):
         process_product_purchase(call.message.chat.id, user_id, region_key, item_key, qty)
         return
 
-    # Admin Region & Country menus
-    if call.data == "admin_add_region":
-        if not is_admin(user_id):
-            return
+    if data == "admin_add_region" and is_admin(user_id):
         user_states[user_id] = "waiting_for_new_region"
-        bot.answer_callback_query(call.id, "Add Region")
-        try:
-            bot.edit_message_text(
-                "🌍 Send the EXACT button text for the new region\n"
-                "(e.g., 🌐⚡ Asian countries ⚡ Direct login + agreement):",
-                call.message.chat.id,
-                call.message.message_id,
-            )
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🌍 Send exact region title:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data == "admin_edit_regions_menu":
-        if not is_admin(user_id):
-            return
+    if data == "admin_edit_regions_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict(create_if_missing=False).items():
+        for r_key, r_data in get_regions_dict().items():
             title = get_region_display_text(r_key, r_data, "en")
             markup.add(
-                types.InlineKeyboardButton(f"✏️ Rename: {title}", callback_data=f"admin_rename_region_{r_key}"),
-                types.InlineKeyboardButton(f"❌ Delete: {title}", callback_data=f"admin_delete_region_{r_key}"),
+                types.InlineKeyboardButton(f"✏️ {title}", callback_data=f"admin_rename_region_{r_key}"),
+                types.InlineKeyboardButton(f"❌ {title}", callback_data=f"admin_delete_region_{r_key}"),
             )
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_region_folder"))
-        bot.answer_callback_query(call.id, "Edit Regions")
-        try:
-            bot.edit_message_text("🌐 Manage Regions:", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🌐 Regions:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("admin_rename_region_"):
-        if not is_admin(user_id):
-            return
-        r_key = call.data.replace("admin_rename_region_", "")
-        user_states[user_id] = f"waiting_for_rename_region_{r_key}"
-        bot.answer_callback_query(call.id, "Rename Region")
-        try:
-            bot.edit_message_text("✏️ Send the EXACT new button text for this region:", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+    if data.startswith("admin_rename_region_") and is_admin(user_id):
+        user_states[user_id] = f"waiting_for_rename_region_{data.replace('admin_rename_region_', '')}"
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("✏️ Send exact new title:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data.startswith("admin_delete_region_"):
-        if not is_admin(user_id):
-            return
-        r_key = call.data.replace("admin_delete_region_", "")
+    if data.startswith("admin_delete_region_") and is_admin(user_id):
+        r_key = data.replace("admin_delete_region_", "")
         with state_lock:
-            regions = get_regions_dict(create_if_missing=False)
-            if r_key in regions:
-                del regions[r_key]
-                save_inventory()
-                bot.answer_callback_query(call.id, "Region deleted")
-        try:
-            bot.edit_message_text("📁 Region Settings\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_region_folder_keyboard(user_id))
-        except Exception:
-            pass
+            get_regions_dict().pop(r_key, None)
+            save_inventory()
+        bot.answer_callback_query(call.id, "Deleted")
+        bot.edit_message_text("📁🌈 <b>Region Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_region_folder_keyboard(user_id))
         return
 
-    if call.data == "admin_add_country_region_menu":
-        if not is_admin(user_id):
-            return
+    if data == "admin_add_country_region_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict(create_if_missing=False).items():
-            title = get_region_display_text(r_key, r_data, "en")
-            markup.add(types.InlineKeyboardButton(f"➕ Add to {title}", callback_data=f"admin_add_country_in_{r_key}"))
+        for r_key, r_data in get_regions_dict().items():
+            markup.add(types.InlineKeyboardButton(f"➕ {get_region_display_text(r_key, r_data, 'en')}", callback_data=f"admin_add_country_in_{r_key}"))
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_country_folder"))
-        bot.answer_callback_query(call.id, "Select Region")
-        try:
-            bot.edit_message_text("Select fallback Region (countries auto-sort by region):", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("Select fallback region:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("admin_add_country_in_"):
-        if not is_admin(user_id):
-            return
-        r_key = call.data.replace("admin_add_country_in_", "")
-        temp_admin_data[f"add_country_region_{user_id}"] = r_key
+    if data.startswith("admin_add_country_in_") and is_admin(user_id):
+        temp_admin_data[f"add_country_region_{user_id}"] = data.replace("admin_add_country_in_", "")
         user_states[user_id] = "waiting_for_new_country"
-        bot.answer_callback_query(call.id, "Add Country")
-        try:
-            bot.edit_message_text("🌍 Enter new country name (e.g., Canada, Nigeria, Japan):", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🌍 Enter country name:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data == "admin_edit_countries_region_menu":
-        if not is_admin(user_id):
-            return
+    if data == "admin_edit_countries_region_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict(create_if_missing=False).items():
-            title = get_region_display_text(r_key, r_data, "en")
-            markup.add(types.InlineKeyboardButton(f"📁 {title}", callback_data=f"admin_edit_countries_in_{r_key}"))
+        for r_key, r_data in get_regions_dict().items():
+            markup.add(types.InlineKeyboardButton(f"📁 {get_region_display_text(r_key, r_data, 'en')}", callback_data=f"admin_edit_countries_in_{r_key}"))
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_country_folder"))
-        bot.answer_callback_query(call.id, "Select Region")
-        try:
-            bot.edit_message_text("Select Region to edit/delete countries:", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("Select region:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("admin_edit_countries_in_"):
-        if not is_admin(user_id):
-            return
-        r_key = call.data.replace("admin_edit_countries_in_", "")
-        items = get_region_items(r_key, create_if_missing=False)
+    if data.startswith("admin_edit_countries_in_") and is_admin(user_id):
+        r_key = data.replace("admin_edit_countries_in_", "")
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for c_name, c_val in items.items():
-            c_dict = c_val if isinstance(c_val, dict) else {}
-            flag = get_country_flag(c_name, c_dict.get("code", ""))
-            clean_c = format_country_display_name(c_name, c_name, "en")
+        for c_name, c_val in get_region_items(r_key).items():
+            flag = get_country_flag(c_name, c_val.get("code", "") if isinstance(c_val, dict) else "")
             markup.add(
-                types.InlineKeyboardButton(f"💵 Edit Price: {flag} {clean_c}", callback_data=f"admin_edit_price_{r_key}__{c_name}"),
-                types.InlineKeyboardButton(f"✏️ Rename: {flag} {clean_c}", callback_data=f"admin_rename_country_{r_key}__{c_name}"),
-                types.InlineKeyboardButton(f"❌ Delete: {flag} {clean_c}", callback_data=f"admin_delete_country_{r_key}__{c_name}"),
+                types.InlineKeyboardButton(f"💵 {flag} {c_name}", callback_data=f"admin_edit_price_{r_key}__{c_name}"),
+                types.InlineKeyboardButton(f"✏️ {flag} {c_name}", callback_data=f"admin_rename_country_{r_key}__{c_name}"),
+                types.InlineKeyboardButton(f"❌ {flag} {c_name}", callback_data=f"admin_delete_country_{r_key}__{c_name}"),
             )
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_edit_countries_region_menu"))
-        bot.answer_callback_query(call.id, "Countries")
-        try:
-            bot.edit_message_text("🌐 Manage Countries:", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🌐 Countries:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("admin_edit_price_"):
-        if not is_admin(user_id):
-            return
-        rest = call.data.replace("admin_edit_price_", "")
-        region_key, country_name = rest.split("__", 1)
+    if data.startswith("admin_edit_price_") and is_admin(user_id):
+        region_key, country_name = data.replace("admin_edit_price_", "").split("__", 1)
         user_states[user_id] = f"waiting_for_edit_price_{region_key}__{country_name}"
-        items = get_region_items(region_key, create_if_missing=False)
-        current_price = float(items.get(country_name, {}).get("price", 1.00))
-        bot.answer_callback_query(call.id, country_name)
-        try:
-            bot.edit_message_text(f"💵 Edit Price for {country_name}\nCurrent: ${current_price:.2f}\nSend new price:", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"💵 New price for {country_name}:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data.startswith("admin_rename_country_"):
-        if not is_admin(user_id):
-            return
-        rest = call.data.replace("admin_rename_country_", "")
-        region_key, country_name = rest.split("__", 1)
+    if data.startswith("admin_rename_country_") and is_admin(user_id):
+        region_key, country_name = data.replace("admin_rename_country_", "").split("__", 1)
         user_states[user_id] = f"waiting_for_rename_country_{region_key}__{country_name}"
-        bot.answer_callback_query(call.id, country_name)
-        try:
-            bot.edit_message_text(f"✏️ Enter new name for {country_name}:", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"✏️ New name for {country_name}:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data.startswith("admin_delete_country_"):
-        if not is_admin(user_id):
-            return
-        rest = call.data.replace("admin_delete_country_", "")
-        region_key, country_name = rest.split("__", 1)
+    if data.startswith("admin_delete_country_") and is_admin(user_id):
+        region_key, country_name = data.replace("admin_delete_country_", "").split("__", 1)
         with state_lock:
-            items = get_region_items(region_key, create_if_missing=False)
-            if country_name in items:
-                del items[country_name]
-                save_inventory()
-                bot.answer_callback_query(call.id, f"Deleted {country_name}")
-        try:
-            bot.edit_message_text("📁 Country Settings\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_country_folder_keyboard(user_id))
-        except Exception:
-            pass
+            get_region_items(region_key).pop(country_name, None)
+            save_inventory()
+        bot.answer_callback_query(call.id, "Deleted")
+        bot.edit_message_text("🌍🌈 <b>Country Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         return
 
-    if call.data == "admin_add_zip_region_menu":
-        if not is_admin(user_id):
-            return
+    if data == "admin_add_zip_region_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict(create_if_missing=False).items():
-            title = get_region_display_text(r_key, r_data, "en")
-            markup.add(types.InlineKeyboardButton(f"📁 {title}", callback_data=f"admin_zip_countries_in_{r_key}"))
+        for r_key, r_data in get_regions_dict().items():
+            markup.add(types.InlineKeyboardButton(f"📁 {get_region_display_text(r_key, r_data, 'en')}", callback_data=f"admin_zip_countries_in_{r_key}"))
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
-        bot.answer_callback_query(call.id, "ZIP Region")
-        try:
-            bot.edit_message_text("Select Region for ZIP upload:", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("Select region for ZIP:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("admin_zip_countries_in_"):
-        if not is_admin(user_id):
-            return
-        r_key = call.data.replace("admin_zip_countries_in_", "")
-        items = get_region_items(r_key, create_if_missing=False)
+    if data.startswith("admin_zip_countries_in_") and is_admin(user_id):
+        r_key = data.replace("admin_zip_countries_in_", "")
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for c_name, c_val in items.items():
-            c_dict = c_val if isinstance(c_val, dict) else {}
-            flag = get_country_flag(c_name, c_dict.get("code", ""))
-            clean_c = format_country_display_name(c_name, c_name, "en")
-            markup.add(types.InlineKeyboardButton(f"🗂️ {flag} {clean_c}", callback_data=f"select_zip_country_{r_key}__{c_name}"))
+        for c_name in get_region_items(r_key):
+            markup.add(types.InlineKeyboardButton(f"🗂️ {c_name}", callback_data=f"select_zip_country_{r_key}__{c_name}"))
         markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_add_zip_region_menu"))
-        bot.answer_callback_query(call.id, "Select Country")
-        try:
-            bot.edit_message_text("Select country to upload ZIP:", call.message.chat.id, call.message.message_id, reply_markup=markup)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("Select country for ZIP:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
 
-    if call.data.startswith("select_zip_country_"):
-        if not is_admin(user_id):
-            return
-        rest = call.data.replace("select_zip_country_", "")
-        region_key, country_name = rest.split("__", 1)
+    if data.startswith("select_zip_country_") and is_admin(user_id):
+        region_key, country_name = data.replace("select_zip_country_", "").split("__", 1)
         temp_admin_data[user_id] = {"region": region_key, "country": country_name}
         user_states[user_id] = "waiting_for_zip_file"
-        bot.answer_callback_query(call.id, country_name)
-        try:
-            bot.edit_message_text(f"📁 Please send the .zip file for {country_name}:", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"📁 Send .zip for {country_name}:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data == "admin_broadcast_start":
-        if not is_admin(user_id):
-            return
+    if data == "admin_broadcast_start" and is_admin(user_id):
         user_states[user_id] = "waiting_for_broadcast_message"
-        bot.answer_callback_query(call.id, "Broadcast Mode")
-        try:
-            bot.edit_message_text("📢 Broadcast System\n\nPlease send the message, photo, video or file that you want to send to all users:", call.message.chat.id, call.message.message_id)
-        except Exception:
-            pass
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("📢 Send broadcast content:", call.message.chat.id, call.message.message_id)
         return
 
-    if call.data == "admin_back":
-        if not is_admin(user_id):
-            return
-        try:
-            bot.edit_message_text("🛠️ Welcome to Admin Panel\n\nChoose an option below:", call.message.chat.id, call.message.message_id, reply_markup=get_admin_panel_keyboard(user_id))
-        except Exception:
-            pass
+    if data == "admin_back" and is_admin(user_id):
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text("🛠️🌈 <b>Admin Control Center</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         return
 
-    if call.data == "noop":
+    if data == "noop":
         bot.answer_callback_query(call.id)
         return
 
-    # Deposit flow
-    if call.data in ["btn_deposit_open", "dep_confirm", "▲ Deposit"]:
-        try:
-            bot.answer_callback_query(call.id)
-            bot.edit_message_text(t["deposit"], call.message.chat.id, call.message.message_id, reply_markup=get_select_amount_keyboard(user_id))
-        except Exception:
-            bot.send_message(call.message.chat.id, t["deposit"], reply_markup=get_select_amount_keyboard(user_id))
+    if data in {"btn_deposit_open", "dep_confirm", "▲ Deposit"}:
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["deposit"], call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_select_amount_keyboard(user_id))
         return
 
-    if call.data.startswith("amt_"):
-        if call.data == "amt_other":
+    if data.startswith("amt_"):
+        if data == "amt_other":
             user_states[user_id] = "waiting_for_custom_amount"
             bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, t["deposit_select_amt"].format(min_limit=get_min_deposit_any()))
+            bot.send_message(call.message.chat.id, t["deposit_select_amt"].format(min_limit=get_min_deposit_any()), parse_mode="HTML")
         else:
-            try:
-                selected_val = float(call.data.split("_")[1])
-                user_amounts[user_id] = selected_val
-                user_states[user_id] = "waiting_for_payment_method"
-                payment_text = t["selected_amount_pay"].format(amount=selected_val)
-                bot.answer_callback_query(call.id)
-                bot.edit_message_text(payment_text, call.message.chat.id, call.message.message_id, reply_markup=get_payment_methods_keyboard(user_id))
-            except Exception:
-                pass
+            val = float(data.split("_")[1])
+            user_amounts[user_id] = val
+            user_states[user_id] = "waiting_for_payment_method"
+            bot.answer_callback_query(call.id)
+            bot.edit_message_text(t["selected_amount_pay"].format(amount=val), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_payment_methods_keyboard(user_id))
         return
 
-    if call.data in ["order_usdt_trc20", "order_usdt_bep20"]:
-        is_trc = call.data == "order_usdt_trc20"
+    if data in {"order_usdt_trc20", "order_usdt_bep20"}:
+        is_trc = data == "order_usdt_trc20"
         net_min = MIN_DEPOSIT_TRC20 if is_trc else MIN_DEPOSIT_BEP20
         current_amount = user_amounts.get(user_id, net_min)
         if current_amount < net_min:
             bot.answer_callback_query(call.id, t["min_network"].format(min_limit=net_min), show_alert=True)
             return
         order_id = f"ORD-{uuid.uuid4().hex[:8].upper()}"
-        current_time = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         if is_trc:
-            calculated_val = current_amount * (10.016 / 10.0)
-            send_val = f"{calculated_val:.3f} USDT"
-            credit_val = f"${current_amount:.2f}"
-            currency_type = "USDT · TRC20"
-            wallet_address = USDT_TRC20_ADDRESS
-            network_name = "Tron (TRC20)"
-            net_code = "tron"
+            calc = current_amount * (10.016 / 10.0)
+            currency, addr, net, code = "USDT · TRC20", USDT_TRC20_ADDRESS, "Tron (TRC20)", "tron"
         else:
-            calculated_val = current_amount * (10.076 / 10.0)
-            send_val = f"{calculated_val:.3f} USDT"
-            credit_val = f"${current_amount:.2f}"
-            currency_type = "USDT · BEP20"
-            wallet_address = USDT_BEP20_ADDRESS
-            network_name = "BNB Smart Chain (BEP20)"
-            net_code = "bsc"
-
-        temp_admin_data[f"order_temp_{user_id}"] = {"order_id": order_id, "method": currency_type}
-        temp_admin_data[f"order_meta_{order_id}"] = {"amount": float(current_amount), "method": currency_type}
-        deposit_text = f"Order: {order_id} | Amt: ${current_amount:.2f} ({currency_type}) | Time: {current_time}"
-        user_deposits.setdefault(user_id, []).append({"text": deposit_text, "timestamp": time.time()})
+            calc = current_amount * (10.076 / 10.0)
+            currency, addr, net, code = "USDT · BEP20", USDT_BEP20_ADDRESS, "BNB Smart Chain (BEP20)", "bsc"
+        temp_admin_data[f"order_meta_{order_id}"] = {"amount": float(current_amount), "method": currency}
+        user_deposits.setdefault(user_id, []).append({"text": f"Order {order_id} ${current_amount:.2f} ({currency})", "timestamp": time.time()})
         save_user_data(user_id)
-
         order_text = t["order_box"].format(
-            currency=currency_type,
-            send_num=f"{calculated_val:.3f}",
-            credit=credit_val,
-            order_id=order_id,
-            network=network_name,
-            address=wallet_address,
-            expires=current_time,
-            send_val=send_val,
-            amount=current_amount,
+            currency=currency, send_num=f"{calc:.3f}", credit=f"${current_amount:.2f}",
+            order_id=order_id, network=net, address=addr, expires=now_str,
+            send_val=f"{calc:.3f} USDT", amount=current_amount,
         )
         bot.answer_callback_query(call.id)
-        try:
-            bot.edit_message_text(order_text, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_order_created_keyboard(net_code, order_id, user_id))
-        except Exception:
-            bot.send_message(call.message.chat.id, order_text, parse_mode="HTML", reply_markup=get_order_created_keyboard(net_code, order_id, user_id))
+        bot.edit_message_text(order_text, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_order_created_keyboard(code, order_id, user_id))
         return
 
-    if call.data == "back_to_products_menu":
+    if data == "back_to_products_menu":
         bot.answer_callback_query(call.id)
-        try:
-            bot.edit_message_text(t["products"], call.message.chat.id, call.message.message_id, reply_markup=get_products_regions_keyboard(user_id))
-        except Exception:
-            pass
+        bot.edit_message_text(t["products"], call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_products_regions_keyboard(user_id))
         return
 
-    if call.data in ["go_main_menu", "dep_cancel"]:
+    if data in {"go_main_menu", "dep_cancel"}:
         bot.answer_callback_query(call.id)
         user_states.pop(user_id, None)
         try:
@@ -2865,5 +2399,5 @@ def handle_inline_clicks(call):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
-    print(f"Webhook Bot is running on port {port}...")
+    print(f"⚡ Colorful Webhook Bot running on port {port}...")
     app.run(host="0.0.0.0", port=port)
