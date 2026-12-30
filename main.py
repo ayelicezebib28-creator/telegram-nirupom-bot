@@ -1204,7 +1204,7 @@ LANG = {
 }
 
 
-# ----------------- FORCE JOIN HELPERS -----------------
+# ----------------- FORCE JOIN HELPERS (en / zh only) -----------------
 def _normalize_channel_target(channel_value):
     val = str(channel_value or "").strip()
     if not val:
@@ -1240,9 +1240,9 @@ def get_force_join_keyboard(user_id):
     _, join_url = _normalize_channel_target(FORCE_JOIN_CHANNEL)
     markup = types.InlineKeyboardMarkup(row_width=1)
     if join_url:
-        join_txt = "📢 加入频道" if lang_code == "zh" else "📢 চ্যানেলে জয়েন করুন"
+        join_txt = "📢 加入频道" if lang_code == "zh" else "📢 Join Channel"
         markup.add(types.InlineKeyboardButton(join_txt, url=join_url))
-    check_txt = "✅ 已加入（验证）" if lang_code == "zh" else "✅ জয়েন করেছি (যাচাই করুন)"
+    check_txt = "✅ 已加入（验证）" if lang_code == "zh" else "✅ Joined — Verify"
     markup.add(types.InlineKeyboardButton(check_txt, callback_data="verify_channel_join"))
     return markup
 
@@ -1259,10 +1259,9 @@ def send_force_join_prompt(chat_id, user_id):
         )
     else:
         text = (
-            f"🔒 <b>চ্যানেলে জয়েন বাধ্যতামূলক</b>\n"
+            f"🔒 <b>Channel Membership Required</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"বট ব্যবহার করার আগে অবশ্যই <code>{display_ch}</code> চ্যানেলে জয়েন করুন।\n"
-            f"জয়েন করার পর নিচের <b>Verify</b> বাটনে চাপ দিন।"
+            f"Please join <code>{display_ch}</code> before using this bot, then tap Verify."
         )
     bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=get_force_join_keyboard(user_id))
 
@@ -1891,11 +1890,13 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, f"✅ {old_country} → <b>{new_country}</b>", parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         return
 
+    # Dual Broadcast: Bot Users + Channel
     if state == "waiting_for_broadcast_message" and is_admin(user_id):
         user_states.pop(user_id, None)
         src_chat, src_msg = message.chat.id, message.message_id
         user_ids_snapshot = list(all_users)
-        bot.send_message(src_chat, f"⚡ Broadcasting to <b>{len(user_ids_snapshot)}</b> users...", parse_mode="HTML")
+        channel_target, _ = _normalize_channel_target(FORCE_JOIN_CHANNEL or CHANNEL_USERNAME)
+        bot.send_message(src_chat, f"⚡ Broadcasting to <b>{len(user_ids_snapshot)}</b> users + channel...", parse_mode="HTML")
 
         def _run_broadcast():
             ok = fail = 0
@@ -1906,7 +1907,21 @@ def handle_all_messages(message):
                     time.sleep(0.04)
                 except Exception:
                     fail += 1
-            bot.send_message(src_chat, f"✅ Broadcast done: 🟢 <b>{ok}</b> · 🔴 <b>{fail}</b>", parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
+
+            ch_status = "⏭️ Skipped"
+            if channel_target:
+                try:
+                    bot.copy_message(chat_id=channel_target, from_chat_id=src_chat, message_id=src_msg)
+                    ch_status = f"✅ Sent ({channel_target})"
+                except Exception as e:
+                    ch_status = f"❌ Failed ({e})"
+
+            bot.send_message(
+                src_chat,
+                f"✅ Broadcast done\n👥 Users: 🟢 <b>{ok}</b> · 🔴 <b>{fail}</b>\n📣 Channel: <b>{ch_status}</b>",
+                parse_mode="HTML",
+                reply_markup=get_main_menu_keyboard(user_id),
+            )
 
         update_executor.submit(_run_broadcast)
         return
@@ -2078,7 +2093,7 @@ def handle_inline_clicks(call):
 
     if data == "verify_channel_join":
         if is_user_joined_channel(user_id):
-            bot.answer_callback_query(call.id, "✅ Verified!")
+            bot.answer_callback_query(call.id, "✅ Verified!" if lang_code != "zh" else "✅ 已验证！")
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
             except Exception:
@@ -2088,12 +2103,13 @@ def handle_inline_clicks(call):
             welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, contact_block=contact_block)
             bot.send_message(call.message.chat.id, welcome_text, parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
         else:
-            msg = "❌ আপনি এখনো চ্যানেলে জয়েন করেননি!"
+            msg = "❌ 请先加入频道！" if lang_code == "zh" else "❌ You haven't joined the channel yet!"
             bot.answer_callback_query(call.id, msg, show_alert=True)
         return
 
     if not is_user_joined_channel(user_id):
-        bot.answer_callback_query(call.id, "❌ আগে চ্যানেলে জয়েন করুন!", show_alert=True)
+        alert_msg = "❌ 请先加入频道！" if lang_code == "zh" else "❌ Please join the channel first!"
+        bot.answer_callback_query(call.id, alert_msg, show_alert=True)
         send_force_join_prompt(call.message.chat.id, user_id)
         return
 
