@@ -109,6 +109,10 @@ STARS_PLANS = {
     "s5": {"stars": 1000, "price": 18.000},
 }
 
+# Editable Stars & Premium Media (photo | animation)
+PREMIUM_MEDIA = {"type": None, "file_id": None}
+STARS_MEDIA = {"type": None, "file_id": None}
+
 # Button display toggles
 SHOW_REGION_STOCK = True
 SHOW_REGION_PRICE = True
@@ -777,6 +781,8 @@ def save_telegram_shop_settings():
     fb_put("telegram_shop_settings", {
         "premium_plans": PREMIUM_PLANS,
         "stars_plans": STARS_PLANS,
+        "premium_media": PREMIUM_MEDIA,
+        "stars_media": STARS_MEDIA,
     })
 
 
@@ -784,7 +790,7 @@ def load_data_from_firebase():
     global user_balances, user_purchases, user_deposits, user_reg_dates, user_languages, all_users
     global product_inventory, SUPPORT_USERNAMES, CHANNEL_USERNAME, pending_deposits, used_txids
     global USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
-    global PREMIUM_PLANS, STARS_PLANS
+    global PREMIUM_PLANS, STARS_PLANS, PREMIUM_MEDIA, STARS_MEDIA
 
     b = fb_get("user_balances")
     if b and isinstance(b, dict):
@@ -842,6 +848,16 @@ def load_data_from_firebase():
             PREMIUM_PLANS = tg_cfg["premium_plans"]
         if isinstance(tg_cfg.get("stars_plans"), dict) and tg_cfg["stars_plans"]:
             STARS_PLANS = tg_cfg["stars_plans"]
+        if isinstance(tg_cfg.get("premium_media"), dict):
+            PREMIUM_MEDIA = {
+                "type": tg_cfg["premium_media"].get("type"),
+                "file_id": tg_cfg["premium_media"].get("file_id"),
+            }
+        if isinstance(tg_cfg.get("stars_media"), dict):
+            STARS_MEDIA = {
+                "type": tg_cfg["stars_media"].get("type"),
+                "file_id": tg_cfg["stars_media"].get("file_id"),
+            }
 
 
 def ensure_user_registered(user_id):
@@ -1213,32 +1229,40 @@ def get_stars_packages_keyboard(user_id):
     return markup
 
 
-def _send_or_edit_stars_showcase(chat_id, user_id, text, reply_markup, edit_message=None):
+def _send_or_edit_shop_media(chat_id, user_id, text, reply_markup, media_cfg, fallback_banner="", edit_message=None):
+    m_type = (media_cfg or {}).get("type")
+    m_fid = (media_cfg or {}).get("file_id")
+
     if edit_message is not None:
         try:
-            if getattr(edit_message, "content_type", None) == "photo":
-                bot.edit_message_caption(
-                    caption=text,
-                    chat_id=edit_message.chat.id,
-                    message_id=edit_message.message_id,
-                    parse_mode="HTML",
-                    reply_markup=reply_markup,
-                )
+            if m_type == "animation" and m_fid:
+                media = types.InputMediaAnimation(media=m_fid, caption=text, parse_mode="HTML")
+                bot.edit_message_media(media=media, chat_id=edit_message.chat.id, message_id=edit_message.message_id, reply_markup=reply_markup)
                 return
-            bot.edit_message_text(
-                text,
-                edit_message.chat.id,
-                edit_message.message_id,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
-            )
+            if m_type == "photo" and m_fid:
+                media = types.InputMediaPhoto(media=m_fid, caption=text, parse_mode="HTML")
+                bot.edit_message_media(media=media, chat_id=edit_message.chat.id, message_id=edit_message.message_id, reply_markup=reply_markup)
+                return
+            if getattr(edit_message, "content_type", None) in {"photo", "animation"}:
+                bot.edit_message_caption(caption=text, chat_id=edit_message.chat.id, message_id=edit_message.message_id, parse_mode="HTML", reply_markup=reply_markup)
+                return
+            bot.edit_message_text(text, edit_message.chat.id, edit_message.message_id, parse_mode="HTML", reply_markup=reply_markup)
             return
         except Exception:
-            pass
+            try:
+                bot.delete_message(edit_message.chat.id, edit_message.message_id)
+            except Exception:
+                pass
 
-    if STARS_BANNER_URL:
+    if m_type == "animation" and m_fid:
+        bot.send_animation(chat_id, m_fid, caption=text, parse_mode="HTML", reply_markup=reply_markup)
+        return
+    if m_type == "photo" and m_fid:
+        bot.send_photo(chat_id, m_fid, caption=text, parse_mode="HTML", reply_markup=reply_markup)
+        return
+    if fallback_banner:
         try:
-            bot.send_photo(chat_id, STARS_BANNER_URL, caption=text, parse_mode="HTML", reply_markup=reply_markup)
+            bot.send_photo(chat_id, fallback_banner, caption=text, parse_mode="HTML", reply_markup=reply_markup)
             return
         except Exception:
             pass
@@ -1250,7 +1274,11 @@ def get_admin_tg_premium_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
         types.InlineKeyboardButton("💎 Buy Premium (Months & Price Edit)", callback_data="admin_tg_prem_menu"),
+        types.InlineKeyboardButton("🎬 Upload Premium GIF/Photo", callback_data="admin_upload_prem_media"),
+        types.InlineKeyboardButton("🗑️ Clear Premium Media", callback_data="admin_clear_prem_media"),
         types.InlineKeyboardButton("🌟 Buy Stars (Star & Price Edit)", callback_data="admin_tg_stars_menu"),
+        types.InlineKeyboardButton("🎬 Upload Stars GIF/Photo", callback_data="admin_upload_stars_media"),
+        types.InlineKeyboardButton("🗑️ Clear Stars Media", callback_data="admin_clear_stars_media"),
         types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
     )
     return markup
@@ -1561,6 +1589,9 @@ def handle_document_uploads(message):
     with state_lock:
         cur_state = user_states.get(user_id, "")
         target = temp_admin_data.get(user_id)
+    if cur_state in {"waiting_for_prem_media", "waiting_for_stars_media"} and is_admin(user_id):
+        handle_all_messages(message)
+        return
     if cur_state == "waiting_for_zip_file" and is_admin(user_id):
         if isinstance(target, dict):
             _, c_obj = find_country_in_regions(target.get("country"), preferred_region=target.get("region"))
@@ -1579,7 +1610,7 @@ def handle_document_uploads(message):
     handle_all_messages(message)
 
 
-@bot.message_handler(content_types=["text", "photo", "video", "audio"])
+@bot.message_handler(content_types=["text", "photo", "animation", "video", "audio"])
 def handle_all_messages(message):
     global SUPPORT_USERNAMES, CHANNEL_USERNAME, USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
     user_id = message.from_user.id
@@ -1637,6 +1668,54 @@ def handle_all_messages(message):
 
     with state_lock:
         state = user_states.get(user_id, "")
+
+    # Admin GIF/Animation/Photo upload for Buy Premium & Buy Stars
+    if state in {"waiting_for_prem_media", "waiting_for_stars_media"} and is_admin(user_id):
+        target_name = "PREMIUM_MEDIA" if state == "waiting_for_prem_media" else "STARS_MEDIA"
+        media_type = None
+        file_id = None
+
+        if message.content_type == "animation" and message.animation:
+            media_type = "animation"
+            file_id = message.animation.file_id
+        elif message.content_type == "photo" and message.photo:
+            media_type = "photo"
+            file_id = message.photo[-1].file_id
+        elif message.content_type == "video" and message.video:
+            media_type = "animation"
+            file_id = message.video.file_id
+        elif message.content_type == "document" and message.document:
+            mime = (message.document.mime_type or "").lower()
+            fname = (message.document.file_name or "").lower()
+            if mime in {"image/gif", "video/mp4"} or fname.endswith((".gif", ".mp4")):
+                media_type = "animation"
+                file_id = message.document.file_id
+            elif mime.startswith("image/"):
+                media_type = "photo"
+                file_id = message.document.file_id
+
+        if not media_type or not file_id:
+            bot.send_message(message.chat.id, "❌ Please send a valid Photo, GIF, or Animation (or /cancel).")
+            return
+
+        with state_lock:
+            if target_name == "PREMIUM_MEDIA":
+                PREMIUM_MEDIA["type"] = media_type
+                PREMIUM_MEDIA["file_id"] = file_id
+            else:
+                STARS_MEDIA["type"] = media_type
+                STARS_MEDIA["file_id"] = file_id
+            save_telegram_shop_settings()
+            user_states.pop(user_id, None)
+
+        label = "Buy Premium" if target_name == "PREMIUM_MEDIA" else "Buy Stars"
+        bot.send_message(
+            message.chat.id,
+            f"✅ Saved <b>{media_type}</b> for <b>{label}</b>!",
+            parse_mode="HTML",
+            reply_markup=get_admin_tg_premium_keyboard(user_id),
+        )
+        return
 
     # Admin edits for Telegram Premium & Stars
     if state.startswith("adm_edit_pm_") and is_admin(user_id):
@@ -1712,11 +1791,12 @@ def handle_all_messages(message):
         with state_lock:
             temp_admin_data[f"prem_rec_{user_id}"] = recipient
             user_states.pop(user_id, None)
-        bot.send_message(
+        _send_or_edit_shop_media(
             message.chat.id,
+            user_id,
             f"🎁 Recipient: <code>{recipient}</code>\n\n" + format_premium_showcase_text(lang_code),
-            parse_mode="HTML",
-            reply_markup=get_premium_plan_select_keyboard(recipient, user_id),
+            get_premium_plan_select_keyboard(recipient, user_id),
+            PREMIUM_MEDIA,
         )
         return
 
@@ -1729,11 +1809,13 @@ def handle_all_messages(message):
         with state_lock:
             temp_admin_data[f"stars_rec_{user_id}"] = recipient
             user_states.pop(user_id, None)
-        _send_or_edit_stars_showcase(
+        _send_or_edit_shop_media(
             message.chat.id,
             user_id,
             format_stars_showcase_text(lang_code, recipient_label=recipient),
             get_stars_packages_keyboard(user_id),
+            STARS_MEDIA,
+            fallback_banner=STARS_BANNER_URL,
         )
         return
 
@@ -2171,14 +2253,28 @@ def handle_inline_clicks(call):
         with state_lock:
             temp_admin_data[f"prem_rec_{user_id}"] = "self"
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(format_premium_showcase_text(lang_code), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_premium_recipient_keyboard(user_id))
+        _send_or_edit_shop_media(
+            call.message.chat.id,
+            user_id,
+            format_premium_showcase_text(lang_code),
+            get_premium_recipient_keyboard(user_id),
+            PREMIUM_MEDIA,
+            edit_message=call.message,
+        )
         return
 
     if data == "prem_rec_self":
         with state_lock:
             temp_admin_data[f"prem_rec_{user_id}"] = "self"
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(format_premium_showcase_text(lang_code) + "\n\n👤 Recipient: <b>For myself</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_premium_plan_select_keyboard("self", user_id))
+        _send_or_edit_shop_media(
+            call.message.chat.id,
+            user_id,
+            format_premium_showcase_text(lang_code) + "\n\n👤 Recipient: <b>For myself</b>",
+            get_premium_plan_select_keyboard("self", user_id),
+            PREMIUM_MEDIA,
+            edit_message=call.message,
+        )
         return
 
     if data == "prem_rec_other":
@@ -2210,7 +2306,14 @@ def handle_inline_clicks(call):
             user_purchases.setdefault(user_id, []).append({"text": f"Premium {months}m ({rec_display}) {price:.3f} USDT", "qty": 1, "amount": price, "timestamp": time.time()})
             save_user_data(user_id)
         bot.answer_callback_query(call.id, "✅ Ordered!", show_alert=True)
-        bot.edit_message_text(f"✅ <b>Premium Order Created</b>\nMonths: <b>{months}</b>\nRecipient: <code>{rec_display}</code>\nPaid: <b>{price:.3f} USDT</b>\nOrder: <code>{order_id}</code>", call.message.chat.id, call.message.message_id, parse_mode="HTML")
+        done_text = (
+            f"✅ <b>Premium Order Created</b>\n"
+            f"Months: <b>{months}</b>\n"
+            f"Recipient: <code>{rec_display}</code>\n"
+            f"Paid: <b>{price:.3f} USDT</b>\n"
+            f"Order: <code>{order_id}</code>"
+        )
+        _send_or_edit_shop_media(call.message.chat.id, user_id, done_text, None, PREMIUM_MEDIA, edit_message=call.message)
         for adm_id in ADMIN_IDS:
             try:
                 bot.send_message(adm_id, f"💎 <b>Premium Order</b> · Buyer <code>{user_id}</code> · Recipient <code>{rec_display}</code> · <b>{months}m</b> · <b>{price:.3f} USDT</b> · <code>{order_id}</code>", parse_mode="HTML")
@@ -2222,11 +2325,13 @@ def handle_inline_clicks(call):
         with state_lock:
             temp_admin_data[f"stars_rec_{user_id}"] = "self"
         bot.answer_callback_query(call.id)
-        _send_or_edit_stars_showcase(
+        _send_or_edit_shop_media(
             call.message.chat.id,
             user_id,
             format_stars_showcase_text(lang_code),
             get_stars_recipient_keyboard(user_id),
+            STARS_MEDIA,
+            fallback_banner=STARS_BANNER_URL,
             edit_message=call.message,
         )
         return
@@ -2236,11 +2341,13 @@ def handle_inline_clicks(call):
             temp_admin_data[f"stars_rec_{user_id}"] = "self"
         rec_display = f"@{call.from_user.username}" if getattr(call.from_user, "username", None) else str(user_id)
         bot.answer_callback_query(call.id)
-        _send_or_edit_stars_showcase(
+        _send_or_edit_shop_media(
             call.message.chat.id,
             user_id,
             format_stars_showcase_text(lang_code, recipient_label=rec_display),
             get_stars_packages_keyboard(user_id),
+            STARS_MEDIA,
+            fallback_banner=STARS_BANNER_URL,
             edit_message=call.message,
         )
         return
@@ -2289,7 +2396,7 @@ def handle_inline_clicks(call):
             f"Paid: <b>{price:.3f} USDT</b>\n"
             f"Order: <code>{order_id}</code>"
         )
-        _send_or_edit_stars_showcase(call.message.chat.id, user_id, done_text, None, edit_message=call.message)
+        _send_or_edit_shop_media(call.message.chat.id, user_id, done_text, None, STARS_MEDIA, fallback_banner=STARS_BANNER_URL, edit_message=call.message)
         for adm_id in ADMIN_IDS:
             try:
                 bot.send_message(
@@ -2304,6 +2411,38 @@ def handle_inline_clicks(call):
     # Admin Telegram Premium & Stars menus
     if data == "admin_tg_premium" and is_admin(user_id):
         bot.answer_callback_query(call.id)
+        bot.edit_message_text("⭐ <b>Telegram Premium Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
+        return
+
+    if data == "admin_upload_prem_media" and is_admin(user_id):
+        with state_lock:
+            user_states[user_id] = "waiting_for_prem_media"
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "🎬 Send GIF / Animation / Photo for <b>Buy Premium</b> (or /cancel):", parse_mode="HTML")
+        return
+
+    if data == "admin_upload_stars_media" and is_admin(user_id):
+        with state_lock:
+            user_states[user_id] = "waiting_for_stars_media"
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id, "🎬 Send GIF / Animation / Photo for <b>Buy Stars</b> (or /cancel):", parse_mode="HTML")
+        return
+
+    if data == "admin_clear_prem_media" and is_admin(user_id):
+        with state_lock:
+            PREMIUM_MEDIA["type"] = None
+            PREMIUM_MEDIA["file_id"] = None
+            save_telegram_shop_settings()
+        bot.answer_callback_query(call.id, "Cleared!", show_alert=True)
+        bot.edit_message_text("⭐ <b>Telegram Premium Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
+        return
+
+    if data == "admin_clear_stars_media" and is_admin(user_id):
+        with state_lock:
+            STARS_MEDIA["type"] = None
+            STARS_MEDIA["file_id"] = None
+            save_telegram_shop_settings()
+        bot.answer_callback_query(call.id, "Cleared!", show_alert=True)
         bot.edit_message_text("⭐ <b>Telegram Premium Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
         return
 
