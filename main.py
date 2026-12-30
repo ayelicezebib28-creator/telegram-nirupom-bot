@@ -4,7 +4,6 @@ import copy
 import io
 import os
 import queue
-import random
 import threading
 import time
 import uuid
@@ -137,8 +136,8 @@ def get_min_deposit_any():
 def format_support_channel_block(lang_code="en"):
     support_lines = "\n".join(f"🎧 Support: <code>{u}</code>" for u in SUPPORT_USERNAMES)
     if lang_code == "zh":
-        return f"{support_lines}\n📣 频道: <code>{CHANNEL_USERNAME}</code>"
-    return f"{support_lines}\n📣 Channel: <code>{CHANNEL_USERNAME}</code>"
+        return f"👤 <b>客服与频道</b>\n{support_lines}\n📣 Channel: <code>{CHANNEL_USERNAME}</code>"
+    return f"👤 <b>Support</b>\n{support_lines}\n📣 Channel: <code>{CHANNEL_USERNAME}</code>"
 
 
 # ----------------- COUNTRY FLAG, CHINESE NAME & REGION HELPER -----------------
@@ -981,13 +980,20 @@ LANG = {
         "welcome": (
             "🌈⚡ <b>TURBO STORE V2</b> ⚡🌈\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "🚀 Aircraft / Agreement / TDATA wholesale & retail!\n"
-            "💎 Memberships: 1M · 3M · 6M · 1Y\n\n"
-            "🟡 <i>Test with a small batch first before bulk orders.</i>\n"
-            "🔴 <i>Entertainment & testing only; comply with local laws.</i>\n"
-            "🟢 <i>After-sales: first login within 1 hour (before use).</i>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👤 <b>{user_name}</b>\n{contact_block}"
+            "✅🟢 <b>Our store business</b>\n\n"
+            "Aircraft number, agreement number, direct landing number (tdata) wholesale/retail! Wholesale price for one ❗️ Open an airplane membership\n"
+            "One-month membership, three-month membership, half-year membership, one-year membership\n\n"
+            "❗️🟡 For unused products from our store, please purchase a small amount for testing first to avoid unnecessary disputes! Thank you for your cooperation!\n\n"
+            "❗️🔴 <b>Disclaimer:</b> All products in this store are for entertainment testing only and may not be used for illegal activities! Please comply with local laws and regulations!\n\n"
+            "✅🔵 <b>Recent risk control has been serious, special friendly reminder</b>\n\n"
+            "‼️🟣 Batch pickup is completed, please check the account status according to the proportion\n"
+            "‼️🟠 If there is any problem with your account, please leave a message within two hours and I will handle it. It will not expire soon.\n"
+            "    Do not accept after-sales service after use\n"
+            "All accounts,‼️🟢 <b>After-sales time: First login completed within one hour after purchase</b>‼️\n\n"
+            "After-sales standards: include first sign-in, two-way, dead account, frozen. Regarding the situation where the number is lost within seconds after the account is added, please pick up a small amount to test first. If it is normal, you can continue to purchase‼️\n"
+            "----------&gt;&gt;&lt;&lt;------------\n"
+            "👤 <b>{user_name}</b>\n"
+            "{contact_block}"
         ),
         "products": (
             "🛍️🌈 <b>Select a Region</b> 🌈🛍️\n"
@@ -1077,13 +1083,20 @@ LANG = {
         "welcome": (
             "🌈⚡ <b>极速商城 V2</b> ⚡🌈\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "🚀 飞机号 / 协议号 / TDATA 批发零售！\n"
-            "💎 会员：月卡 · 季卡 · 半年 · 年卡\n\n"
-            "🟡 <i>建议先少量测试再批量采购。</i>\n"
-            "🔴 <i>仅限测试娱乐，请遵守当地法规。</i>\n"
-            "🟢 <i>售后：购后1小时内首登（使用前）。</i>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👤 <b>{user_name}</b>\n{contact_block}"
+            "✅🟢 <b>本店业务</b>\n\n"
+            "飞机号、协议号、直登号（tdata）批发/零售！单件批发价 ❗️ 开通飞机会员\n"
+            "月度会员、季度会员、半年会员、年度会员\n\n"
+            "❗️🟡 本店未使用商品请先少量购买测试，以避免不必要的纠纷！感谢您的配合！\n\n"
+            "❗️🔴 <b>免责声明：</b>本店所有商品仅限娱乐测试，不得用于任何违法活动！请遵守当地法律法规！\n\n"
+            "✅🔵 <b>近期风控较严，特别友情提醒</b>\n\n"
+            "‼️🟣 批次提取完成后，请按比例检查账号状态\n"
+            "‼️🟠 账号如有问题请在两小时内留言处理，不会很快过期。\n"
+            "    使用后不接受售后服务\n"
+            "所有账号，‼️🟢 <b>售后时间：购买后一小时内完成首次登录</b>‼️\n\n"
+            "售后标准：包括首登、双重验证、死号、冻结。如出现加号后几秒掉号的情况，请先少量提取测试，正常后再继续购买‼️\n"
+            "----------&gt;&gt;&lt;&lt;------------\n"
+            "👤 <b>{user_name}</b>\n"
+            "{contact_block}"
         ),
         "products": (
             "🛍️🌈 <b>请选择地区</b> 🌈🛍️\n"
