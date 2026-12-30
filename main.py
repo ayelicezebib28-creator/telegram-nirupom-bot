@@ -83,6 +83,7 @@ atexit.register(_flush_fb_queue)
 # Support Usernames, Channel & Admin IDs
 SUPPORT_USERNAMES = ["@yanzu555888", "@btc88oo"]
 CHANNEL_USERNAME = "@TG_WS_bulk"
+FORCE_JOIN_CHANNEL = os.environ.get("FORCE_JOIN_CHANNEL", CHANNEL_USERNAME).strip()
 ADMIN_IDS = [8851006535, 6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 USDT_TRC20_ADDRESS = os.environ.get("USDT_TRC20_ADDRESS", "TW3gYi4JW1Hdux7osirWetpcbgJfyrng5J")
@@ -323,9 +324,9 @@ COUNTRY_TO_REGION = {
     "niger": "reg_africa", "nigeria": "reg_africa", "rwanda": "reg_africa",
     "sao tome and principe": "reg_africa", "senegal": "reg_africa", "seychelles": "reg_africa",
     "sierra leone": "reg_africa", "somalia": "reg_africa", "south africa": "reg_africa",
-    "south sudan": "reg_africa", "sudan": "reg_africa", "tanzania": "reg_africa",
-    "togo": "reg_africa", "tunisia": "reg_africa", "uganda": "reg_africa",
-    "zambia": "reg_africa", "zimbabwe": "reg_africa",
+    "south sudan": "reg_africa", "sudan": "reg_africa", "swaziland": "reg_africa",
+    "tanzania": "reg_africa", "togo": "reg_africa", "tunisia": "reg_africa",
+    "uganda": "reg_africa", "zambia": "reg_africa", "zimbabwe": "reg_africa",
     # America
     "antigua and barbuda": "reg_america", "argentina": "reg_america", "bahamas": "reg_america",
     "barbados": "reg_america", "belize": "reg_america", "bolivia": "reg_america",
@@ -853,9 +854,15 @@ def load_data_from_firebase():
 
     tx = fb_get("used_txids")
     if tx and isinstance(tx, list):
-        used_txids = set(tx)
+        used_txids = set(str(x).lower() for x in tx if x)
     elif tx and isinstance(tx, dict):
-        used_txids = set(tx.keys())
+        parsed = set()
+        for k, v in tx.items():
+            if isinstance(v, dict) and v.get("txid"):
+                parsed.add(str(v["txid"]).lower())
+            else:
+                parsed.add(str(k).lower())
+        used_txids = parsed
 
     inv = fb_get("product_inventory")
     if inv and isinstance(inv, dict):
@@ -939,8 +946,20 @@ def remove_pending_deposit(dep_id):
     fb_delete(f"pending_deposits/{dep_id}")
 
 
-def save_used_txids():
-    fb_put("used_txids", list(used_txids))
+def _txid_key(txid: str) -> str:
+    return base64.urlsafe_b64encode(txid.strip().lower().encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def mark_txid_used(txid: str):
+    clean = txid.strip().lower()
+    used_txids.add(clean)
+    fb_put(f"used_txids/{_txid_key(clean)}", {"txid": txid.strip(), "ts": time.time()})
+
+
+def unmark_txid_used(txid: str):
+    clean = txid.strip().lower()
+    used_txids.discard(clean)
+    fb_delete(f"used_txids/{_txid_key(clean)}")
 
 
 print("Initializing & Loading data from Firebase...")
@@ -951,7 +970,7 @@ def setup_bot_startup():
     try:
         commands = [telebot.types.BotCommand("/start", "⚡ Restart Bot & Open Menu")]
         bot.set_my_commands(commands)
-        if RENDER_URL:
+        if RENDER_URL and os.environ.get("SKIP_WEBHOOK_SETUP", "0") != "1":
             clean_render_url = RENDER_URL.rstrip("/")
             current_webhook = bot.get_webhook_info().url
             target_webhook = f"{clean_render_url}/{WEBHOOK_SECRET}"
@@ -1183,6 +1202,69 @@ LANG = {
         ),
     },
 }
+
+
+# ----------------- FORCE JOIN HELPERS -----------------
+def _normalize_channel_target(channel_value):
+    val = str(channel_value or "").strip()
+    if not val:
+        return None, None
+    if val.startswith("https://t.me/") or val.startswith("http://t.me/"):
+        slug = val.split("/", 3)[-1].split("?")[0].strip("/")
+        if slug.startswith("+"):
+            return None, val
+        return f"@{slug}", val
+    if val.startswith("@"):
+        return val, f"https://t.me/{val[1:]}"
+    if val.lstrip("-").isdigit():
+        return int(val), None
+    return f"@{val}", f"https://t.me/{val}"
+
+
+def is_user_joined_channel(user_id):
+    if is_admin(user_id):
+        return True
+    chat_target, _ = _normalize_channel_target(FORCE_JOIN_CHANNEL)
+    if not chat_target:
+        return True
+    try:
+        member = bot.get_chat_member(chat_target, user_id)
+        return member.status in {"creator", "administrator", "member", "restricted"}
+    except Exception as e:
+        print(f"Force-join check warning ({chat_target}, {user_id}): {e}")
+        return False
+
+
+def get_force_join_keyboard(user_id):
+    lang_code = get_lang(user_id)
+    _, join_url = _normalize_channel_target(FORCE_JOIN_CHANNEL)
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    if join_url:
+        join_txt = "📢 加入频道" if lang_code == "zh" else "📢 চ্যানেলে জয়েন করুন"
+        markup.add(types.InlineKeyboardButton(join_txt, url=join_url))
+    check_txt = "✅ 已加入（验证）" if lang_code == "zh" else "✅ জয়েন করেছি (যাচাই করুন)"
+    markup.add(types.InlineKeyboardButton(check_txt, callback_data="verify_channel_join"))
+    return markup
+
+
+def send_force_join_prompt(chat_id, user_id):
+    lang_code = get_lang(user_id)
+    display_ch = FORCE_JOIN_CHANNEL if FORCE_JOIN_CHANNEL.startswith("@") else CHANNEL_USERNAME
+    if lang_code == "zh":
+        text = (
+            f"🔒 <b>请先加入频道</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"使用机器人前必须先加入 <code>{display_ch}</code>。\n"
+            f"加入后点击下方按钮验证。"
+        )
+    else:
+        text = (
+            f"🔒 <b>চ্যানেলে জয়েন বাধ্যতামূলক</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"বট ব্যবহার করার আগে অবশ্যই <code>{display_ch}</code> চ্যানেলে জয়েন করুন।\n"
+            f"জয়েন করার পর নিচের <b>Verify</b> বাটনে চাপ দিন।"
+        )
+    bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=get_force_join_keyboard(user_id))
 
 
 def get_lang(user_id):
@@ -1483,6 +1565,11 @@ def send_welcome(message):
     user_id = message.from_user.id
     user_states.pop(user_id, None)
     ensure_user_registered(user_id)
+
+    if not is_user_joined_channel(user_id):
+        send_force_join_prompt(message.chat.id, user_id)
+        return
+
     lang_code = get_lang(user_id)
     user_name = message.from_user.first_name or ("用户" if lang_code == "zh" else "User")
     contact_block = format_support_channel_block(lang_code)
@@ -1512,6 +1599,9 @@ def cancel_operation(message):
 @bot.message_handler(content_types=["document"])
 def handle_document_uploads(message):
     user_id = message.from_user.id
+    if not is_user_joined_channel(user_id):
+        send_force_join_prompt(message.chat.id, user_id)
+        return
     state = user_states.get(user_id, "")
     if state == "waiting_for_zip_file" and is_admin(user_id):
         target = temp_admin_data.get(user_id)
@@ -1537,6 +1627,10 @@ def handle_all_messages(message):
     global SUPPORT_USERNAMES, CHANNEL_USERNAME, USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
     user_id = message.from_user.id
     ensure_user_registered(user_id)
+
+    if not is_user_joined_channel(user_id):
+        send_force_join_prompt(message.chat.id, user_id)
+        return
 
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
@@ -1809,6 +1903,7 @@ def handle_all_messages(message):
                 try:
                     bot.copy_message(chat_id=uid, from_chat_id=src_chat, message_id=src_msg)
                     ok += 1
+                    time.sleep(0.04)
                 except Exception:
                     fail += 1
             bot.send_message(src_chat, f"✅ Broadcast done: 🟢 <b>{ok}</b> · 🔴 <b>{fail}</b>", parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
@@ -1851,8 +1946,7 @@ def handle_all_messages(message):
                 if trx_clean.lower() in used_txids:
                     bot.send_message(message.chat.id, t["txid_used"])
                     return
-                used_txids.add(trx_clean.lower())
-                save_used_txids()
+                mark_txid_used(trx_clean)
             order_meta = temp_admin_data.get(f"order_meta_{order_id}", {})
             dep_amt = float(order_meta.get("amount", user_amounts.get(user_id, get_min_deposit_any())))
             dep_id = f"dep_{user_id}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
@@ -1982,6 +2076,27 @@ def handle_inline_clicks(call):
     t = LANG[lang_code]
     data = call.data
 
+    if data == "verify_channel_join":
+        if is_user_joined_channel(user_id):
+            bot.answer_callback_query(call.id, "✅ Verified!")
+            try:
+                bot.delete_message(call.message.chat.id, call.message.message_id)
+            except Exception:
+                pass
+            user_name = call.from_user.first_name or ("用户" if lang_code == "zh" else "User")
+            contact_block = format_support_channel_block(lang_code)
+            welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, contact_block=contact_block)
+            bot.send_message(call.message.chat.id, welcome_text, parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
+        else:
+            msg = "❌ আপনি এখনো চ্যানেলে জয়েন করেননি!"
+            bot.answer_callback_query(call.id, msg, show_alert=True)
+        return
+
+    if not is_user_joined_channel(user_id):
+        bot.answer_callback_query(call.id, "❌ আগে চ্যানেলে জয়েন করুন!", show_alert=True)
+        send_force_join_prompt(call.message.chat.id, user_id)
+        return
+
     if data == "admin_resync_regions" and is_admin(user_id):
         with state_lock:
             reorganize_inventory_by_region(product_inventory)
@@ -2047,9 +2162,8 @@ def handle_inline_clicks(call):
                         pass
                 else:
                     tx = dep_info.get("txid", "")
-                    if tx and tx.lower() in used_txids:
-                        used_txids.remove(tx.lower())
-                        save_used_txids()
+                    if tx:
+                        unmark_txid_used(tx)
                     bot.answer_callback_query(call.id, "❌ Rejected!", show_alert=True)
                     bot.edit_message_text(f"❌🔴 Rejected <code>{oid}</code>", call.message.chat.id, call.message.message_id, parse_mode="HTML")
                     try:
