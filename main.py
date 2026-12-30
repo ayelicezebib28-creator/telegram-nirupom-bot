@@ -28,7 +28,7 @@ bot = telebot.TeleBot(TOKEN, threaded=False)
 # Support Usernames, Channel & Admin IDs
 SUPPORT_USERNAMES = ["@yanzu555888", "@btc88oo"]
 CHANNEL_USERNAME = "@TG_WS_bulk"
-ADMIN_IDS = [9202227543, 6911427937]
+ADMIN_IDS = [8851006535, 6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 USDT_TRC20_ADDRESS = os.environ.get("USDT_TRC20_ADDRESS", "TW3gYi4JW1Hdux7osirWetpcbgJfyrng5J")
 USDT_BEP20_ADDRESS = os.environ.get("USDT_BEP20_ADDRESS", "0xa3c93bd81ef7a6d47164a437fd357662aa8c0341")
