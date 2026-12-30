@@ -91,6 +91,19 @@ USDT_BEP20_ADDRESS = os.environ.get("USDT_BEP20_ADDRESS", "0xa3c93bd81ef7a6d4716
 MIN_DEPOSIT_TRC20 = float(os.environ.get("MIN_DEPOSIT_TRC20", os.environ.get("MIN_DEPOSIT", "2.00")))
 MIN_DEPOSIT_BEP20 = float(os.environ.get("MIN_DEPOSIT_BEP20", os.environ.get("MIN_DEPOSIT", "2.00")))
 
+# Stars & Premium Packages (USDT)
+PREMIUM_PLANS = {
+    "3m": {"months": 3, "price": 12.00, "label_en": "3 Months", "label_zh": "3个月"},
+    "6m": {"months": 6, "price": 18.00, "label_en": "6 Months", "label_zh": "6个月"},
+    "12m": {"months": 12, "price": 30.00, "label_en": "12 Months", "label_zh": "12个月"},
+}
+STARS_PLANS = {
+    "100": {"stars": 100, "price": 2.00},
+    "250": {"stars": 250, "price": 4.80},
+    "500": {"stars": 500, "price": 9.20},
+    "1000": {"stars": 1000, "price": 18.00},
+}
+
 # Button display toggles
 SHOW_REGION_STOCK = True
 SHOW_REGION_PRICE = True
@@ -1038,7 +1051,24 @@ LANG = {
         "region_countries": "📁 {region_name}\n━━━━━━━━━━━━━━━━━━\n🌍 <b>Select a country:</b>",
         "deposit": "💎💳 <b>Select Deposit Amount (USDT):</b>",
         "support": "🎧💙 <b>Support Center</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
-        "stars": "⭐💛 <b>Stars & Premium</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
+        "stars": (
+            "🌈🌈 <b>Shop balance synced</b> 🌈🌈\n\n"
+            "🎁 <b>24/7 activation</b> 🎁 <b>Official delivery</b>"
+        ),
+        "buy_premium_btn": "💎 Buy Premium",
+        "buy_stars_btn": "🌟 Buy Stars",
+        "premium_menu": (
+            "💎 <b>Telegram Premium Packages</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎁 24/7 activation · Official delivery\n"
+            "💎 Balance: <b>${balance:.2f} USDT</b>"
+        ),
+        "stars_menu": (
+            "🌟 <b>Telegram Stars Packages</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎁 24/7 activation · Official delivery\n"
+            "💎 Balance: <b>${balance:.2f} USDT</b>"
+        ),
         "language": "🌐💜 <b>Language Settings</b>\n\nTap below to switch language:",
         "menu_products": "🛍️ Products",
         "menu_account": "👤 Account",
@@ -1141,7 +1171,24 @@ LANG = {
         "region_countries": "📁 {region_name}\n━━━━━━━━━━━━━━━━━━\n🌍 <b>请选择国家：</b>",
         "deposit": "💎💳 <b>请选择充值金额 (USDT)：</b>",
         "support": "🎧💙 <b>支持中心</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
-        "stars": "⭐💛 <b>星星与会员</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
+        "stars": (
+            "🌈🌈 <b>商城余额已同步</b> 🌈🌈\n\n"
+            "🎁 <b>24/7 自动激活</b> 🎁 <b>官方直充</b>"
+        ),
+        "buy_premium_btn": "💎 Buy Premium",
+        "buy_stars_btn": "🌟 Buy Stars",
+        "premium_menu": (
+            "💎 <b>Telegram 会员套餐</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎁 24/7 激活 · 官方直充\n"
+            "💎 当前余额：<b>${balance:.2f} USDT</b>"
+        ),
+        "stars_menu": (
+            "🌟 <b>Telegram 星星套餐</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎁 24/7 激活 · 官方直充\n"
+            "💎 当前余额：<b>${balance:.2f} USDT</b>"
+        ),
         "language": "🌐💜 <b>语言设置</b>\n\n点击下方按钮切换语言：",
         "menu_products": "🛍️ 产品",
         "menu_account": "👤 账户",
@@ -1283,6 +1330,46 @@ def send_force_join_prompt(chat_id, user_id):
 
 def get_lang(user_id):
     return user_languages.get(user_id, "en")
+
+
+def get_stars_premium_keyboard(user_id):
+    t = LANG[get_lang(user_id)]
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton(t["buy_premium_btn"], callback_data="sp_premium_menu"),
+        types.InlineKeyboardButton(t["buy_stars_btn"], callback_data="sp_stars_menu"),
+    )
+    return markup
+
+
+def get_premium_packages_keyboard(user_id):
+    lang_code = get_lang(user_id)
+    t = LANG[lang_code]
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for code, plan in PREMIUM_PLANS.items():
+        label = plan["label_zh"] if lang_code == "zh" else plan["label_en"]
+        markup.add(
+            types.InlineKeyboardButton(
+                f"💎 {label} · ${plan['price']:.2f} USDT",
+                callback_data=f"sp_buy_prem_{code}",
+            )
+        )
+    markup.add(types.InlineKeyboardButton(t["back"], callback_data="sp_back_root"))
+    return markup
+
+
+def get_stars_packages_keyboard(user_id):
+    t = LANG[get_lang(user_id)]
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for code, plan in STARS_PLANS.items():
+        markup.add(
+            types.InlineKeyboardButton(
+                f"🌟 {plan['stars']} · ${plan['price']:.2f}",
+                callback_data=f"sp_buy_stars_{code}",
+            )
+        )
+    markup.add(types.InlineKeyboardButton(t["back"], callback_data="sp_back_root"))
+    return markup
 
 
 def get_main_menu_keyboard(user_id):
@@ -1689,7 +1776,7 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, t["support"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML", disable_web_page_preview=True)
             return
         if is_stars:
-            bot.send_message(message.chat.id, t["stars"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML", disable_web_page_preview=True)
+            bot.send_message(message.chat.id, t["stars"], parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_stars_premium_keyboard(user_id))
             return
 
     state = user_states.get(user_id, "")
@@ -2126,6 +2213,90 @@ def handle_inline_clicks(call):
         alert_msg = "❌ 请先加入频道！" if lang_code == "zh" else "❌ Please join the channel first!"
         bot.answer_callback_query(call.id, alert_msg, show_alert=True)
         send_force_join_prompt(call.message.chat.id, user_id)
+        return
+
+    # Stars & Premium inline flows
+    if data == "sp_back_root":
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["stars"], call.message.chat.id, call.message.message_id, parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_stars_premium_keyboard(user_id))
+        return
+
+    if data == "sp_premium_menu":
+        bal = float(user_balances.get(user_id, 0.0))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["premium_menu"].format(balance=bal), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_premium_packages_keyboard(user_id))
+        return
+
+    if data == "sp_stars_menu":
+        bal = float(user_balances.get(user_id, 0.0))
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(t["stars_menu"].format(balance=bal), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_stars_packages_keyboard(user_id))
+        return
+
+    if data.startswith("sp_buy_prem_"):
+        code = data.replace("sp_buy_prem_", "")
+        plan = PREMIUM_PLANS.get(code)
+        if not plan:
+            bot.answer_callback_query(call.id)
+            return
+        price = float(plan["price"])
+        label = plan["label_zh"] if lang_code == "zh" else plan["label_en"]
+        with state_lock:
+            bal = float(user_balances.get(user_id, 0.0))
+            if bal < price:
+                bot.answer_callback_query(call.id, t["insufficient_balance"].format(required=price, balance=bal), show_alert=True)
+                user_states[user_id] = "waiting_for_deposit"
+                bot.send_message(call.message.chat.id, t["deposit"], parse_mode="HTML", reply_markup=get_select_amount_keyboard(user_id))
+                return
+            user_balances[user_id] = round(bal - price, 2)
+            order_id = f"PRM-{uuid.uuid4().hex[:8].upper()}"
+            user_purchases.setdefault(user_id, []).append({"text": f"Premium {label} ({order_id}) ${price:.2f}", "qty": 1, "amount": price, "timestamp": time.time()})
+            save_user_data(user_id)
+        bot.answer_callback_query(call.id, "✅ Ordered!", show_alert=True)
+        done_msg = (
+            f"✅ <b>Premium Order Created</b>\nPackage: <b>{label}</b>\nPaid: <b>${price:.2f} USDT</b>\nOrder: <code>{order_id}</code>\nBalance: <b>${user_balances[user_id]:.2f}</b>"
+            if lang_code != "zh"
+            else f"✅ <b>会员订单已提交</b>\n套餐：<b>{label}</b>\n实付：<b>${price:.2f} USDT</b>\n订单：<code>{order_id}</code>\n余额：<b>${user_balances[user_id]:.2f}</b>"
+        )
+        bot.edit_message_text(done_msg, call.message.chat.id, call.message.message_id, parse_mode="HTML")
+        for adm_id in ADMIN_IDS:
+            try:
+                bot.send_message(adm_id, f"💎 <b>Premium Order</b> · <code>{user_id}</code> · <b>{label}</b> · <b>${price:.2f}</b> · <code>{order_id}</code>", parse_mode="HTML")
+            except Exception:
+                pass
+        return
+
+    if data.startswith("sp_buy_stars_"):
+        code = data.replace("sp_buy_stars_", "")
+        plan = STARS_PLANS.get(code)
+        if not plan:
+            bot.answer_callback_query(call.id)
+            return
+        price = float(plan["price"])
+        stars_cnt = int(plan["stars"])
+        with state_lock:
+            bal = float(user_balances.get(user_id, 0.0))
+            if bal < price:
+                bot.answer_callback_query(call.id, t["insufficient_balance"].format(required=price, balance=bal), show_alert=True)
+                user_states[user_id] = "waiting_for_deposit"
+                bot.send_message(call.message.chat.id, t["deposit"], parse_mode="HTML", reply_markup=get_select_amount_keyboard(user_id))
+                return
+            user_balances[user_id] = round(bal - price, 2)
+            order_id = f"STR-{uuid.uuid4().hex[:8].upper()}"
+            user_purchases.setdefault(user_id, []).append({"text": f"{stars_cnt} Stars ({order_id}) ${price:.2f}", "qty": 1, "amount": price, "timestamp": time.time()})
+            save_user_data(user_id)
+        bot.answer_callback_query(call.id, "✅ Ordered!", show_alert=True)
+        done_msg = (
+            f"✅ <b>Stars Order Created</b>\nPackage: <b>{stars_cnt} Stars</b>\nPaid: <b>${price:.2f} USDT</b>\nOrder: <code>{order_id}</code>\nBalance: <b>${user_balances[user_id]:.2f}</b>"
+            if lang_code != "zh"
+            else f"✅ <b>星星订单已提交</b>\n套餐：<b>{stars_cnt} Stars</b>\n实付：<b>${price:.2f} USDT</b>\n订单：<code>{order_id}</code>\n余额：<b>${user_balances[user_id]:.2f}</b>"
+        )
+        bot.edit_message_text(done_msg, call.message.chat.id, call.message.message_id, parse_mode="HTML")
+        for adm_id in ADMIN_IDS:
+            try:
+                bot.send_message(adm_id, f"🌟 <b>Stars Order</b> · <code>{user_id}</code> · <b>{stars_cnt} Stars</b> · <b>${price:.2f}</b> · <code>{order_id}</code>", parse_mode="HTML")
+            except Exception:
+                pass
         return
 
     if data == "admin_resync_regions" and is_admin(user_id):
