@@ -135,10 +135,25 @@ def get_min_deposit_any():
 
 
 def format_support_channel_block(lang_code="en"):
-    support_lines = "\n".join(f"🎧 Support: <code>{u}</code>" for u in SUPPORT_USERNAMES)
+    ch_clean = str(CHANNEL_USERNAME).strip().lstrip("@")
+    ch_url = f"https://t.me/{ch_clean}"
+    support_lines = []
+    for u in SUPPORT_USERNAMES:
+        u_clean = str(u).strip().lstrip("@")
+        if u_clean:
+            support_lines.append(f'🎧 Support: <a href="https://t.me/{u_clean}">@{u_clean}</a>')
+    joined_support = "\n".join(support_lines)
     if lang_code == "zh":
-        return f"👤 <b>客服与频道</b>\n{support_lines}\n📣 Channel: <code>{CHANNEL_USERNAME}</code>"
-    return f"👤 <b>Support</b>\n{support_lines}\n📣 Channel: <code>{CHANNEL_USERNAME}</code>"
+        return (
+            f"👤 <b>客服与频道</b>\n"
+            f"{joined_support}\n"
+            f'📣 Channel: <a href="{ch_url}">@{ch_clean}</a>'
+        )
+    return (
+        f"👤 <b>Support</b>\n"
+        f"{joined_support}\n"
+        f'📣 Channel: <a href="{ch_url}">@{ch_clean}</a>'
+    )
 
 
 # ----------------- COUNTRY FLAG, CHINESE NAME & REGION HELPER -----------------
@@ -1573,7 +1588,7 @@ def send_welcome(message):
     user_name = message.from_user.first_name or ("用户" if lang_code == "zh" else "User")
     contact_block = format_support_channel_block(lang_code)
     welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, contact_block=contact_block)
-    bot.send_message(message.chat.id, welcome_text, parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
+    bot.send_message(message.chat.id, welcome_text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_main_menu_keyboard(user_id))
 
 
 @bot.message_handler(commands=["admin"])
@@ -1671,10 +1686,10 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, get_account_text(message.from_user, user_id, lang_code), parse_mode="HTML", reply_markup=get_account_keyboard(user_id))
             return
         if is_support:
-            bot.send_message(message.chat.id, t["support"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML")
+            bot.send_message(message.chat.id, t["support"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML", disable_web_page_preview=True)
             return
         if is_stars:
-            bot.send_message(message.chat.id, t["stars"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML")
+            bot.send_message(message.chat.id, t["stars"].format(contact_block=format_support_channel_block(lang_code)), parse_mode="HTML", disable_web_page_preview=True)
             return
 
     state = user_states.get(user_id, "")
@@ -1745,7 +1760,7 @@ def handle_all_messages(message):
         SUPPORT_USERNAMES = [u if u.startswith("@") else f"@{u}" for u in raw_items]
         save_support()
         user_states.pop(user_id, None)
-        bot.send_message(message.chat.id, f"✅ Updated:\n{format_support_channel_block('en')}", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+        bot.send_message(message.chat.id, f"✅ Updated:\n{format_support_channel_block('en')}", parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_admin_panel_keyboard(user_id))
         return
 
     if state == "waiting_for_mgmt_search" and is_admin(user_id):
@@ -2101,7 +2116,7 @@ def handle_inline_clicks(call):
             user_name = call.from_user.first_name or ("用户" if lang_code == "zh" else "User")
             contact_block = format_support_channel_block(lang_code)
             welcome_text = LANG[lang_code]["welcome"].format(user_name=user_name, contact_block=contact_block)
-            bot.send_message(call.message.chat.id, welcome_text, parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
+            bot.send_message(call.message.chat.id, welcome_text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_main_menu_keyboard(user_id))
         else:
             msg = "❌ 请先加入频道！" if lang_code == "zh" else "❌ You haven't joined the channel yet!"
             bot.answer_callback_query(call.id, msg, show_alert=True)
