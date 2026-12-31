@@ -80,11 +80,12 @@ def _flush_fb_queue():
 
 atexit.register(_flush_fb_queue)
 
-# Support Usernames, Channel & Admin IDs
+# Support Usernames, Channel, Admin & Dev IDs
 SUPPORT_USERNAMES = ["@yanzu555888", "@btc88oo"]
 CHANNEL_USERNAME = "@TG_WS_bulk"
 FORCE_JOIN_CHANNEL = os.environ.get("FORCE_JOIN_CHANNEL", CHANNEL_USERNAME).strip()
-ADMIN_IDS = [8851006535, 6911427937]
+ADMIN_IDS = [8851006535]
+DEV_IDS = [6911427937]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "N1010")
 USDT_TRC20_ADDRESS = os.environ.get("USDT_TRC20_ADDRESS", "TW3gYi4JW1Hdux7osirWetpcbgJfyrng5J")
 USDT_BEP20_ADDRESS = os.environ.get("USDT_BEP20_ADDRESS", "0xa3c93bd81ef7a6d47164a437fd357662aa8c0341")
@@ -142,6 +143,19 @@ REGION_COLOR_BADGES = {
     "reg_america": "🟡",
     "reg_oceania": "🟣",
 }
+
+
+def is_dev(user_id):
+    return int(user_id) in DEV_IDS
+
+
+def is_admin(user_id):
+    uid = int(user_id)
+    return uid in ADMIN_IDS or uid in DEV_IDS
+
+
+def get_all_admin_notify_ids():
+    return list(dict.fromkeys(ADMIN_IDS + DEV_IDS))
 
 
 def stock_badge(stock_count):
@@ -954,10 +968,6 @@ setup_bot_startup()
 # ----------------- END FIREBASE & STARTUP HELPERS -----------------
 
 
-def is_admin(user_id):
-    return int(user_id) in ADMIN_IDS
-
-
 def format_premium_showcase_text(lang_code="en"):
     lines = []
     for key in ["p1", "p2", "p3"]:
@@ -1502,8 +1512,8 @@ def get_users_list_keyboard(page=0, per_page=10):
     page = max(0, min(page, total_pages - 1))
     for uid in users_sorted[page * per_page:(page + 1) * per_page]:
         bal = user_balances.get(int(uid), 0.0)
-        crown = " 👑" if is_admin(uid) else ""
-        markup.add(types.InlineKeyboardButton(f"👤 {uid}{crown} · 💎 ${bal:.2f}", callback_data=f"mgmt_user_{uid}"))
+        badge = " 🧑‍💻" if is_dev(uid) else (" 👑" if is_admin(uid) else "")
+        markup.add(types.InlineKeyboardButton(f"👤 {uid}{badge} · 💎 ${bal:.2f}", callback_data=f"mgmt_user_{uid}"))
     nav = []
     if page > 0:
         nav.append(types.InlineKeyboardButton("⬅️ Prev", callback_data=f"mgmt_users_{page - 1}"))
@@ -1538,11 +1548,11 @@ def get_user_detail_text(target_uid):
     pur = user_purchases.get(int(target_uid), [])
     dep = user_deposits.get(int(target_uid), [])
     lang = user_languages.get(int(target_uid), "en")
-    is_adm = "Yes 👑" if is_admin(target_uid) else "No"
+    role_str = "Dev 🧑‍💻" if is_dev(target_uid) else ("Admin 👑" if is_admin(target_uid) else "No")
     return (
         f"👤🌈 <b>User Control</b>\n━━━━━━━━━━━━━━━━━━\n"
         f"🆔 ID: <code>{target_uid}</code>\n💎 Balance: <b>${bal:.2f}</b>\n🌐 Lang: <b>{lang}</b>\n"
-        f"👑 Admin: <b>{is_adm}</b>\n📦 Purchases: <b>{len(pur)}</b> · 💰 Deposits: <b>{len(dep)}</b>"
+        f"👑 Role: <b>{role_str}</b>\n📦 Purchases: <b>{len(pur)}</b> · 💰 Deposits: <b>{len(dep)}</b>"
     )
 
 
@@ -1566,6 +1576,11 @@ def admin_command(message):
     user_id = message.from_user.id
     if not is_admin(user_id):
         bot.send_message(message.chat.id, "❌ 您无权访问管理面板。" if get_lang(user_id) == "zh" else "❌ Unauthorized.")
+        return
+    if is_dev(user_id):
+        with state_lock:
+            user_states.pop(user_id, None)
+        bot.send_message(message.chat.id, "🛠️🌈 <b>Admin Control Center (Dev Access)</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         return
     with state_lock:
         user_states[user_id] = "waiting_for_admin_password"
@@ -1643,6 +1658,9 @@ def handle_all_messages(message):
         if is_admin_menu:
             if not is_admin(user_id):
                 bot.send_message(message.chat.id, "❌ Unauthorized.")
+                return
+            if is_dev(user_id):
+                bot.send_message(message.chat.id, "🛠️🌈 <b>Admin Control Center (Dev Access)</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
                 return
             with state_lock:
                 user_states[user_id] = "waiting_for_admin_password"
@@ -2103,7 +2121,7 @@ def handle_all_messages(message):
             types.InlineKeyboardButton("✅🟢 Accept", callback_data=f"dep_accept_{dep_id}"),
             types.InlineKeyboardButton("❌🔴 Reject", callback_data=f"dep_reject_{dep_id}"),
         )
-        for adm_id in ADMIN_IDS:
+        for adm_id in get_all_admin_notify_ids():
             try:
                 bot.copy_message(chat_id=adm_id, from_chat_id=message.chat.id, message_id=message.message_id)
                 bot.send_message(adm_id, f"💎 <b>Deposit</b> · <code>{user_id}</code> · <b>${dep_amt:.2f}</b>\nOrder: <code>{order_id}</code>\nTxID: <code>{trx_clean or 'MEDIA'}</code>", parse_mode="HTML", reply_markup=admin_markup)
@@ -2314,7 +2332,7 @@ def handle_inline_clicks(call):
             f"Order: <code>{order_id}</code>"
         )
         _send_or_edit_shop_media(call.message.chat.id, user_id, done_text, None, PREMIUM_MEDIA, edit_message=call.message)
-        for adm_id in ADMIN_IDS:
+        for adm_id in get_all_admin_notify_ids():
             try:
                 bot.send_message(adm_id, f"💎 <b>Premium Order</b> · Buyer <code>{user_id}</code> · Recipient <code>{rec_display}</code> · <b>{months}m</b> · <b>{price:.3f} USDT</b> · <code>{order_id}</code>", parse_mode="HTML")
             except Exception:
@@ -2397,7 +2415,7 @@ def handle_inline_clicks(call):
             f"Order: <code>{order_id}</code>"
         )
         _send_or_edit_shop_media(call.message.chat.id, user_id, done_text, None, STARS_MEDIA, fallback_banner=STARS_BANNER_URL, edit_message=call.message)
-        for adm_id in ADMIN_IDS:
+        for adm_id in get_all_admin_notify_ids():
             try:
                 bot.send_message(
                     adm_id,
