@@ -92,6 +92,12 @@ USDT_BEP20_ADDRESS = os.environ.get("USDT_BEP20_ADDRESS", "0xa3c93bd81ef7a6d4716
 MIN_DEPOSIT_TRC20 = float(os.environ.get("MIN_DEPOSIT_TRC20", os.environ.get("MIN_DEPOSIT", "2.00")))
 MIN_DEPOSIT_BEP20 = float(os.environ.get("MIN_DEPOSIT_BEP20", os.environ.get("MIN_DEPOSIT", "2.00")))
 
+# Dev-only Panel & Deposit Control states
+ADMIN_PANEL_ENABLED = True
+ADMIN_PANEL_NOTE = "Admin panel is temporarily locked."
+USER_DEPOSIT_ENABLED = True
+USER_DEPOSIT_NOTE = "Deposit is temporarily paused for maintenance."
+
 # Optional Stars Banner & Unit Price
 STARS_BANNER_URL = os.environ.get("STARS_BANNER_URL", "").strip()
 STARS_UNIT_PRICE = float(os.environ.get("STARS_UNIT_PRICE", "0.018"))
@@ -154,6 +160,12 @@ def is_admin(user_id):
     return uid in ADMIN_IDS or uid in DEV_IDS
 
 
+def can_access_admin_panel(user_id):
+    if is_dev(user_id):
+        return True
+    return is_admin(user_id) and ADMIN_PANEL_ENABLED
+
+
 def get_all_admin_notify_ids():
     return list(dict.fromkeys(ADMIN_IDS + DEV_IDS))
 
@@ -190,6 +202,42 @@ def format_support_channel_block(lang_code="en"):
         f"{joined_support}\n"
         f'📣 Channel: <a href="{ch_url}">@{ch_clean}</a>'
     )
+
+
+def get_panel_deposit_control_text():
+    p_status = "🟢 Enabled" if ADMIN_PANEL_ENABLED else "🔴 Disabled"
+    d_status = "🟢 Enabled" if USER_DEPOSIT_ENABLED else "🔴 Disabled"
+    return (
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Dev IDs always bypass Admin Panel lock.\n"
+        f"🛠️ Admin Panel: <b>{p_status}</b>\n"
+        f"📝 Panel Note: <code>{ADMIN_PANEL_NOTE}</code>\n"
+        f"💳 User Deposit: <b>{d_status}</b>\n"
+        f"📝 Deposit Note: <code>{USER_DEPOSIT_NOTE}</code>"
+    )
+
+
+def get_panel_deposit_control_keyboard():
+    p_btn = "🔴 Disable Admin Panel" if ADMIN_PANEL_ENABLED else "🟢 Enable Admin Panel"
+    d_btn = "🔴 Disable User Deposit" if USER_DEPOSIT_ENABLED else "🟢 Enable User Deposit"
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton(p_btn, callback_data="dev_toggle_admin_panel"),
+        types.InlineKeyboardButton("✏️ Edit Admin Panel Note", callback_data="dev_edit_panel_note"),
+        types.InlineKeyboardButton(d_btn, callback_data="dev_toggle_user_deposit"),
+        types.InlineKeyboardButton("✏️ Edit User Deposit Note", callback_data="dev_edit_deposit_note"),
+        types.InlineKeyboardButton("< Back", callback_data="admin_back"),
+    )
+    return markup
+
+
+def save_panel_deposit_control():
+    fb_put("panel_deposit_control", {
+        "admin_panel_enabled": bool(ADMIN_PANEL_ENABLED),
+        "admin_panel_note": ADMIN_PANEL_NOTE,
+        "user_deposit_enabled": bool(USER_DEPOSIT_ENABLED),
+        "user_deposit_note": USER_DEPOSIT_NOTE,
+    })
 
 
 # ----------------- COUNTRY FLAG, CHINESE NAME & REGION HELPER -----------------
@@ -372,9 +420,10 @@ COUNTRY_TO_REGION = {
     "niger": "reg_africa", "nigeria": "reg_africa", "rwanda": "reg_africa",
     "sao tome and principe": "reg_africa", "senegal": "reg_africa", "seychelles": "reg_africa",
     "sierra leone": "reg_africa", "somalia": "reg_africa", "south africa": "reg_africa",
-    "south sudan": "reg_africa", "sudan": "reg_africa", "swaziland": "reg_africa",
-    "tanzania": "reg_africa", "togo": "reg_africa", "tunisia": "reg_africa",
-    "uganda": "reg_africa", "zambia": "reg_africa", "zimbabwe": "reg_africa",
+    "south sudan": "reg_africa", "sudan": "reg_africa", "sweden": "reg_europe",
+    "swaziland": "reg_africa", "tanzania": "reg_africa", "togo": "reg_africa",
+    "tunisia": "reg_africa", "uganda": "reg_africa", "zambia": "reg_africa",
+    "zimbabwe": "reg_africa",
     "antigua and barbuda": "reg_america", "argentina": "reg_america", "bahamas": "reg_america",
     "barbados": "reg_america", "belize": "reg_america", "bolivia": "reg_america",
     "brazil": "reg_america", "canada": "reg_america", "chile": "reg_america",
@@ -480,9 +529,8 @@ def get_region_display_text(r_key, r_data, lang_code="en"):
 
 def get_region_stock_and_price(r_key, r_data):
     now = time.monotonic()
-    cache_key = f"{r_key}"
-    if now - _stats_cache["ts"] < STATS_CACHE_TTL and cache_key in _stats_cache["data"]:
-        return _stats_cache["data"][cache_key]
+    if now - _stats_cache["ts"] < STATS_CACHE_TTL and r_key in _stats_cache["data"]:
+        return _stats_cache["data"][r_key]
 
     total_stock = 0
     prices = []
@@ -508,7 +556,7 @@ def get_region_stock_and_price(r_key, r_data):
         price_label = f"${min_p:.2f}" if abs(min_p - max_p) < 1e-9 else f"${min_p:.2f}-${max_p:.2f}"
 
     result = (total_stock, price_label)
-    _stats_cache["data"][cache_key] = result
+    _stats_cache["data"][r_key] = result
     _stats_cache["ts"] = now
     return result
 
@@ -805,35 +853,36 @@ def load_data_from_firebase():
     global product_inventory, SUPPORT_USERNAMES, CHANNEL_USERNAME, pending_deposits, used_txids
     global USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
     global PREMIUM_PLANS, STARS_PLANS, PREMIUM_MEDIA, STARS_MEDIA
+    global ADMIN_PANEL_ENABLED, ADMIN_PANEL_NOTE, USER_DEPOSIT_ENABLED, USER_DEPOSIT_NOTE
 
     b = fb_get("user_balances")
-    if b and isinstance(b, dict):
+    if isinstance(b, dict):
         user_balances = {int(k): float(v) for k, v in b.items() if v is not None}
     p = fb_get("user_purchases")
-    if p and isinstance(p, dict):
+    if isinstance(p, dict):
         user_purchases = {int(k): v for k, v in p.items() if v is not None}
     d = fb_get("user_deposits")
-    if d and isinstance(d, dict):
+    if isinstance(d, dict):
         user_deposits = {int(k): v for k, v in d.items() if v is not None}
     r = fb_get("user_reg_dates")
-    if r and isinstance(r, dict):
+    if isinstance(r, dict):
         user_reg_dates = {int(k): str(v) for k, v in r.items() if v is not None}
     l = fb_get("user_languages")
-    if l and isinstance(l, dict):
+    if isinstance(l, dict):
         user_languages = {int(k): v for k, v in l.items() if v is not None}
     u = fb_get("all_users")
-    if u and isinstance(u, dict):
+    if isinstance(u, dict):
         all_users = set(int(k) for k, v in u.items() if v)
     pd = fb_get("pending_deposits")
-    if pd and isinstance(pd, dict):
+    if isinstance(pd, dict):
         pending_deposits = pd
     tx = fb_get("used_txids")
-    if tx and isinstance(tx, list):
+    if isinstance(tx, list):
         used_txids = set(str(x).lower() for x in tx if x)
-    elif tx and isinstance(tx, dict):
+    elif isinstance(tx, dict):
         used_txids = set(str(v["txid"] if isinstance(v, dict) and v.get("txid") else k).lower() for k, v in tx.items())
     inv = fb_get("product_inventory")
-    if inv and isinstance(inv, dict):
+    if isinstance(inv, dict):
         product_inventory = normalize_inventory_structure(inv)
     sup_list = fb_get("support_usernames")
     if isinstance(sup_list, list) and sup_list:
@@ -863,22 +912,24 @@ def load_data_from_firebase():
         if isinstance(tg_cfg.get("stars_plans"), dict) and tg_cfg["stars_plans"]:
             STARS_PLANS = tg_cfg["stars_plans"]
         if isinstance(tg_cfg.get("premium_media"), dict):
-            PREMIUM_MEDIA = {
-                "type": tg_cfg["premium_media"].get("type"),
-                "file_id": tg_cfg["premium_media"].get("file_id"),
-            }
+            PREMIUM_MEDIA = {"type": tg_cfg["premium_media"].get("type"), "file_id": tg_cfg["premium_media"].get("file_id")}
         if isinstance(tg_cfg.get("stars_media"), dict):
-            STARS_MEDIA = {
-                "type": tg_cfg["stars_media"].get("type"),
-                "file_id": tg_cfg["stars_media"].get("file_id"),
-            }
+            STARS_MEDIA = {"type": tg_cfg["stars_media"].get("type"), "file_id": tg_cfg["stars_media"].get("file_id")}
+    ctrl = fb_get("panel_deposit_control")
+    if isinstance(ctrl, dict):
+        if "admin_panel_enabled" in ctrl:
+            ADMIN_PANEL_ENABLED = bool(ctrl["admin_panel_enabled"])
+        if isinstance(ctrl.get("admin_panel_note"), str) and ctrl["admin_panel_note"].strip():
+            ADMIN_PANEL_NOTE = ctrl["admin_panel_note"].strip()
+        if "user_deposit_enabled" in ctrl:
+            USER_DEPOSIT_ENABLED = bool(ctrl["user_deposit_enabled"])
+        if isinstance(ctrl.get("user_deposit_note"), str) and ctrl["user_deposit_note"].strip():
+            USER_DEPOSIT_NOTE = ctrl["user_deposit_note"].strip()
 
 
 def ensure_user_registered(user_id):
-    is_new = False
-    if user_id not in all_users:
-        all_users.add(user_id)
-        is_new = True
+    is_new = user_id not in all_users
+    all_users.add(user_id)
     user_balances.setdefault(user_id, 0.00)
     user_purchases.setdefault(user_id, [])
     user_deposits.setdefault(user_id, [])
@@ -965,7 +1016,6 @@ def setup_bot_startup():
 
 
 setup_bot_startup()
-# ----------------- END FIREBASE & STARTUP HELPERS -----------------
 
 
 def format_premium_showcase_text(lang_code="en"):
@@ -1038,7 +1088,6 @@ LANG = {
         "stars": "🌈🌈 <b>Shop balance synced</b> 🌈🌈\n\n🎁 <b>24/7 activation</b> 🎁 <b>Official delivery</b>",
         "buy_premium_btn": "💎 Buy Premium",
         "buy_stars_btn": "🌟 Buy Stars",
-        "stars_menu": "🌟 <b>Telegram Stars Packages</b>\n━━━━━━━━━━━━━━━━━━\n🎁 24/7 activation · Official delivery\n💎 Balance: <b>${balance:.2f} USDT</b>",
         "language": "🌐💜 <b>Language Settings</b>\n\nTap below to switch language:",
         "menu_products": "🛍️ Products", "menu_account": "👤 Account", "menu_lang": "🌐 Language",
         "menu_balance": "💰 Balance", "menu_support": "💬 Support", "menu_stars": "⭐ Stars & Premium",
@@ -1094,7 +1143,6 @@ LANG = {
         "stars": "🌈🌈 <b>商城余额已同步</b> 🌈🌈\n\n🎁 <b>24/7 自动激活</b> 🎁 <b>官方直充</b>",
         "buy_premium_btn": "💎 Buy Premium",
         "buy_stars_btn": "🌟 Buy Stars",
-        "stars_menu": "🌟 <b>Telegram 星星套餐</b>\n━━━━━━━━━━━━━━━━━━\n🎁 24/7 激活 · 官方直充\n💎 当前余额：<b>${balance:.2f} USDT</b>",
         "language": "🌐💜 <b>语言设置</b>\n\n点击下方按钮切换语言：",
         "menu_products": "🛍️ 产品", "menu_account": "👤 账户", "menu_lang": "🌐 语言",
         "menu_balance": "💰 余额", "menu_support": "💬 客服", "menu_stars": "⭐ 星星与会员",
@@ -1444,6 +1492,8 @@ def get_language_keyboard(user_id):
 def get_admin_panel_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
+    if is_dev(user_id):
+        markup.add(types.InlineKeyboardButton("🔐 Panel & Deposit Control", callback_data="dev_panel_deposit_control"))
     markup.add(
         types.InlineKeyboardButton("⭐ Telegram Premium & Stars", callback_data="admin_tg_premium"),
         types.InlineKeyboardButton("📢🔴 Broadcast Message", callback_data="admin_broadcast_start"),
@@ -1577,6 +1627,9 @@ def admin_command(message):
     if not is_admin(user_id):
         bot.send_message(message.chat.id, "❌ 您无权访问管理面板。" if get_lang(user_id) == "zh" else "❌ Unauthorized.")
         return
+    if not can_access_admin_panel(user_id):
+        bot.send_message(message.chat.id, f"🔒 <b>Admin Panel Locked</b>\n{ADMIN_PANEL_NOTE}", parse_mode="HTML")
+        return
     if is_dev(user_id):
         with state_lock:
             user_states.pop(user_id, None)
@@ -1628,6 +1681,7 @@ def handle_document_uploads(message):
 @bot.message_handler(content_types=["text", "photo", "animation", "video", "audio"])
 def handle_all_messages(message):
     global SUPPORT_USERNAMES, CHANNEL_USERNAME, USDT_TRC20_ADDRESS, USDT_BEP20_ADDRESS, MIN_DEPOSIT_TRC20, MIN_DEPOSIT_BEP20
+    global ADMIN_PANEL_NOTE, USER_DEPOSIT_NOTE
     user_id = message.from_user.id
     ensure_user_registered(user_id)
     if not is_user_joined_channel(user_id):
@@ -1637,6 +1691,34 @@ def handle_all_messages(message):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
     text = message.text if message.text else ""
+
+    with state_lock:
+        state = user_states.get(user_id, "")
+
+    # Dev-only Note edits
+    if state == "dev_edit_panel_note" and is_dev(user_id):
+        note = text.strip()
+        if not note:
+            bot.send_message(message.chat.id, "❌ Note cannot be empty.")
+            return
+        with state_lock:
+            ADMIN_PANEL_NOTE = note
+            save_panel_deposit_control()
+            user_states.pop(user_id, None)
+        bot.send_message(message.chat.id, "✅ Admin Panel Note updated!\n" + get_panel_deposit_control_text(), parse_mode="HTML", reply_markup=get_panel_deposit_control_keyboard())
+        return
+
+    if state == "dev_edit_deposit_note" and is_dev(user_id):
+        note = text.strip()
+        if not note:
+            bot.send_message(message.chat.id, "❌ Note cannot be empty.")
+            return
+        with state_lock:
+            USER_DEPOSIT_NOTE = note
+            save_panel_deposit_control()
+            user_states.pop(user_id, None)
+        bot.send_message(message.chat.id, "✅ User Deposit Note updated!\n" + get_panel_deposit_control_text(), parse_mode="HTML", reply_markup=get_panel_deposit_control_keyboard())
+        return
 
     is_products = text in [LANG["en"]["menu_products"], LANG["zh"]["menu_products"]]
     is_account = text in [LANG["en"]["menu_account"], LANG["zh"]["menu_account"]]
@@ -1656,20 +1738,15 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, "🌐 Switched to English" if get_lang(user_id) == "en" else "🌐 已切换为中文", reply_markup=get_main_menu_keyboard(user_id))
             return
         if is_admin_menu:
-            if not is_admin(user_id):
-                bot.send_message(message.chat.id, "❌ Unauthorized.")
-                return
-            if is_dev(user_id):
-                bot.send_message(message.chat.id, "🛠️🌈 <b>Admin Control Center (Dev Access)</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
-                return
-            with state_lock:
-                user_states[user_id] = "waiting_for_admin_password"
-            bot.send_message(message.chat.id, "🔐 Enter Admin Panel password:")
+            admin_command(message)
             return
         if is_products:
             bot.send_message(message.chat.id, t["products"], parse_mode="HTML", reply_markup=get_products_regions_keyboard(user_id))
             return
         if is_balance:
+            if not USER_DEPOSIT_ENABLED and not is_dev(user_id):
+                bot.send_message(message.chat.id, f"🔒 <b>Deposit Locked</b>\n{USER_DEPOSIT_NOTE}", parse_mode="HTML")
+                return
             with state_lock:
                 user_states[user_id] = "waiting_for_deposit"
             bot.send_message(message.chat.id, t["deposit"], parse_mode="HTML", reply_markup=get_select_amount_keyboard(user_id))
@@ -1683,9 +1760,6 @@ def handle_all_messages(message):
         if is_stars:
             bot.send_message(message.chat.id, t["stars"], parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_stars_premium_keyboard(user_id))
             return
-
-    with state_lock:
-        state = user_states.get(user_id, "")
 
     # Admin GIF/Animation/Photo upload for Buy Premium & Buy Stars
     if state in {"waiting_for_prem_media", "waiting_for_stars_media"} and is_admin(user_id):
@@ -1727,12 +1801,7 @@ def handle_all_messages(message):
             user_states.pop(user_id, None)
 
         label = "Buy Premium" if target_name == "PREMIUM_MEDIA" else "Buy Stars"
-        bot.send_message(
-            message.chat.id,
-            f"✅ Saved <b>{media_type}</b> for <b>{label}</b>!",
-            parse_mode="HTML",
-            reply_markup=get_admin_tg_premium_keyboard(user_id),
-        )
+        bot.send_message(message.chat.id, f"✅ Saved <b>{media_type}</b> for <b>{label}</b>!", parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
         return
 
     # Admin edits for Telegram Premium & Stars
@@ -1838,6 +1907,11 @@ def handle_all_messages(message):
         return
 
     if state == "waiting_for_admin_password" and is_admin(user_id):
+        if not can_access_admin_panel(user_id):
+            with state_lock:
+                user_states.pop(user_id, None)
+            bot.send_message(message.chat.id, f"🔒 <b>Admin Panel Locked</b>\n{ADMIN_PANEL_NOTE}", parse_mode="HTML")
+            return
         if text.strip() == ADMIN_PASSWORD:
             with state_lock:
                 user_states.pop(user_id, None)
@@ -2145,6 +2219,11 @@ def handle_all_messages(message):
         return
 
     if state == "waiting_for_custom_amount":
+        if not USER_DEPOSIT_ENABLED and not is_dev(user_id):
+            with state_lock:
+                user_states.pop(user_id, None)
+            bot.send_message(message.chat.id, f"🔒 <b>Deposit Locked</b>\n{USER_DEPOSIT_NOTE}", parse_mode="HTML")
+            return
         try:
             custom_amount = float(text.strip())
             min_any = get_min_deposit_any()
@@ -2229,11 +2308,48 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
 
 @bot.callback_query_handler(func=lambda call: True)
 def handle_inline_clicks(call):
+    global ADMIN_PANEL_ENABLED, USER_DEPOSIT_ENABLED
     user_id = call.from_user.id
     ensure_user_registered(user_id)
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
     data = call.data
+
+    # Dev-only Panel & Deposit Control callbacks
+    if data in {"dev_panel_deposit_control", "dev_toggle_admin_panel", "dev_toggle_user_deposit", "dev_edit_panel_note", "dev_edit_deposit_note"}:
+        if not is_dev(user_id):
+            bot.answer_callback_query(call.id, "❌ Dev IDs only!", show_alert=True)
+            return
+        if data == "dev_toggle_admin_panel":
+            with state_lock:
+                ADMIN_PANEL_ENABLED = not ADMIN_PANEL_ENABLED
+                save_panel_deposit_control()
+            bot.answer_callback_query(call.id, "Updated!")
+        elif data == "dev_toggle_user_deposit":
+            with state_lock:
+                USER_DEPOSIT_ENABLED = not USER_DEPOSIT_ENABLED
+                save_panel_deposit_control()
+            bot.answer_callback_query(call.id, "Updated!")
+        elif data == "dev_edit_panel_note":
+            with state_lock:
+                user_states[user_id] = "dev_edit_panel_note"
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, "✏️ Send new Admin Panel Note (or /cancel):")
+            return
+        elif data == "dev_edit_deposit_note":
+            with state_lock:
+                user_states[user_id] = "dev_edit_deposit_note"
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, "✏️ Send new User Deposit Note (or /cancel):")
+            return
+        bot.edit_message_text(
+            "🔐 <b>Panel & Deposit Control</b>\n" + get_panel_deposit_control_text(),
+            call.message.chat.id,
+            call.message.message_id,
+            parse_mode="HTML",
+            reply_markup=get_panel_deposit_control_keyboard(),
+        )
+        return
 
     if data == "verify_channel_join":
         if is_user_joined_channel(user_id):
@@ -2271,28 +2387,14 @@ def handle_inline_clicks(call):
         with state_lock:
             temp_admin_data[f"prem_rec_{user_id}"] = "self"
         bot.answer_callback_query(call.id)
-        _send_or_edit_shop_media(
-            call.message.chat.id,
-            user_id,
-            format_premium_showcase_text(lang_code),
-            get_premium_recipient_keyboard(user_id),
-            PREMIUM_MEDIA,
-            edit_message=call.message,
-        )
+        _send_or_edit_shop_media(call.message.chat.id, user_id, format_premium_showcase_text(lang_code), get_premium_recipient_keyboard(user_id), PREMIUM_MEDIA, edit_message=call.message)
         return
 
     if data == "prem_rec_self":
         with state_lock:
             temp_admin_data[f"prem_rec_{user_id}"] = "self"
         bot.answer_callback_query(call.id)
-        _send_or_edit_shop_media(
-            call.message.chat.id,
-            user_id,
-            format_premium_showcase_text(lang_code) + "\n\n👤 Recipient: <b>For myself</b>",
-            get_premium_plan_select_keyboard("self", user_id),
-            PREMIUM_MEDIA,
-            edit_message=call.message,
-        )
+        _send_or_edit_shop_media(call.message.chat.id, user_id, format_premium_showcase_text(lang_code) + "\n\n👤 Recipient: <b>For myself</b>", get_premium_plan_select_keyboard("self", user_id), PREMIUM_MEDIA, edit_message=call.message)
         return
 
     if data == "prem_rec_other":
@@ -2324,13 +2426,7 @@ def handle_inline_clicks(call):
             user_purchases.setdefault(user_id, []).append({"text": f"Premium {months}m ({rec_display}) {price:.3f} USDT", "qty": 1, "amount": price, "timestamp": time.time()})
             save_user_data(user_id)
         bot.answer_callback_query(call.id, "✅ Ordered!", show_alert=True)
-        done_text = (
-            f"✅ <b>Premium Order Created</b>\n"
-            f"Months: <b>{months}</b>\n"
-            f"Recipient: <code>{rec_display}</code>\n"
-            f"Paid: <b>{price:.3f} USDT</b>\n"
-            f"Order: <code>{order_id}</code>"
-        )
+        done_text = f"✅ <b>Premium Order Created</b>\nMonths: <b>{months}</b>\nRecipient: <code>{rec_display}</code>\nPaid: <b>{price:.3f} USDT</b>\nOrder: <code>{order_id}</code>"
         _send_or_edit_shop_media(call.message.chat.id, user_id, done_text, None, PREMIUM_MEDIA, edit_message=call.message)
         for adm_id in get_all_admin_notify_ids():
             try:
@@ -2343,15 +2439,7 @@ def handle_inline_clicks(call):
         with state_lock:
             temp_admin_data[f"stars_rec_{user_id}"] = "self"
         bot.answer_callback_query(call.id)
-        _send_or_edit_shop_media(
-            call.message.chat.id,
-            user_id,
-            format_stars_showcase_text(lang_code),
-            get_stars_recipient_keyboard(user_id),
-            STARS_MEDIA,
-            fallback_banner=STARS_BANNER_URL,
-            edit_message=call.message,
-        )
+        _send_or_edit_shop_media(call.message.chat.id, user_id, format_stars_showcase_text(lang_code), get_stars_recipient_keyboard(user_id), STARS_MEDIA, fallback_banner=STARS_BANNER_URL, edit_message=call.message)
         return
 
     if data == "stars_rec_self":
@@ -2359,15 +2447,7 @@ def handle_inline_clicks(call):
             temp_admin_data[f"stars_rec_{user_id}"] = "self"
         rec_display = f"@{call.from_user.username}" if getattr(call.from_user, "username", None) else str(user_id)
         bot.answer_callback_query(call.id)
-        _send_or_edit_shop_media(
-            call.message.chat.id,
-            user_id,
-            format_stars_showcase_text(lang_code, recipient_label=rec_display),
-            get_stars_packages_keyboard(user_id),
-            STARS_MEDIA,
-            fallback_banner=STARS_BANNER_URL,
-            edit_message=call.message,
-        )
+        _send_or_edit_shop_media(call.message.chat.id, user_id, format_stars_showcase_text(lang_code, recipient_label=rec_display), get_stars_packages_keyboard(user_id), STARS_MEDIA, fallback_banner=STARS_BANNER_URL, edit_message=call.message)
         return
 
     if data == "stars_rec_other":
@@ -2399,29 +2479,14 @@ def handle_inline_clicks(call):
                 return
             user_balances[user_id] = round(bal - price, 3)
             order_id = f"STR-{uuid.uuid4().hex[:8].upper()}"
-            user_purchases.setdefault(user_id, []).append({
-                "text": f"{stars_cnt} Stars ({rec_display}, {order_id}) {price:.3f} USDT",
-                "qty": 1,
-                "amount": price,
-                "timestamp": time.time(),
-            })
+            user_purchases.setdefault(user_id, []).append({"text": f"{stars_cnt} Stars ({rec_display}, {order_id}) {price:.3f} USDT", "qty": 1, "amount": price, "timestamp": time.time()})
             save_user_data(user_id)
         bot.answer_callback_query(call.id, "✅ Ordered!", show_alert=True)
-        done_text = (
-            f"✅ <b>Stars Order Created</b>\n"
-            f"Stars: <b>{stars_cnt}</b>\n"
-            f"Recipient: <code>{rec_display}</code>\n"
-            f"Paid: <b>{price:.3f} USDT</b>\n"
-            f"Order: <code>{order_id}</code>"
-        )
+        done_text = f"✅ <b>Stars Order Created</b>\nStars: <b>{stars_cnt}</b>\nRecipient: <code>{rec_display}</code>\nPaid: <b>{price:.3f} USDT</b>\nOrder: <code>{order_id}</code>"
         _send_or_edit_shop_media(call.message.chat.id, user_id, done_text, None, STARS_MEDIA, fallback_banner=STARS_BANNER_URL, edit_message=call.message)
         for adm_id in get_all_admin_notify_ids():
             try:
-                bot.send_message(
-                    adm_id,
-                    f"🌟 <b>Stars Order</b> · Buyer <code>{user_id}</code> · Recipient <code>{rec_display}</code> · <b>{stars_cnt} Stars</b> · <b>{price:.3f} USDT</b> · <code>{order_id}</code>",
-                    parse_mode="HTML",
-                )
+                bot.send_message(adm_id, f"🌟 <b>Stars Order</b> · Buyer <code>{user_id}</code> · Recipient <code>{rec_display}</code> · <b>{stars_cnt} Stars</b> · <b>{price:.3f} USDT</b> · <code>{order_id}</code>", parse_mode="HTML")
             except Exception:
                 pass
         return
@@ -2859,6 +2924,9 @@ def handle_inline_clicks(call):
         return
 
     if data == "admin_back" and is_admin(user_id):
+        if not can_access_admin_panel(user_id):
+            bot.answer_callback_query(call.id, ADMIN_PANEL_NOTE, show_alert=True)
+            return
         bot.answer_callback_query(call.id)
         bot.edit_message_text("🛠️🌈 <b>Admin Control Center</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         return
@@ -2868,11 +2936,17 @@ def handle_inline_clicks(call):
         return
 
     if data in {"btn_deposit_open", "dep_confirm", "▲ Deposit"}:
+        if not USER_DEPOSIT_ENABLED and not is_dev(user_id):
+            bot.answer_callback_query(call.id, USER_DEPOSIT_NOTE, show_alert=True)
+            return
         bot.answer_callback_query(call.id)
         bot.edit_message_text(t["deposit"], call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_select_amount_keyboard(user_id))
         return
 
     if data.startswith("amt_"):
+        if not USER_DEPOSIT_ENABLED and not is_dev(user_id):
+            bot.answer_callback_query(call.id, USER_DEPOSIT_NOTE, show_alert=True)
+            return
         if data == "amt_other":
             with state_lock:
                 user_states[user_id] = "waiting_for_custom_amount"
@@ -2888,6 +2962,9 @@ def handle_inline_clicks(call):
         return
 
     if data in {"order_usdt_trc20", "order_usdt_bep20"}:
+        if not USER_DEPOSIT_ENABLED and not is_dev(user_id):
+            bot.answer_callback_query(call.id, USER_DEPOSIT_NOTE, show_alert=True)
+            return
         is_trc = data == "order_usdt_trc20"
         net_min = MIN_DEPOSIT_TRC20 if is_trc else MIN_DEPOSIT_BEP20
         with state_lock:
