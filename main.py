@@ -120,7 +120,7 @@ STARS_PLANS = {
 PREMIUM_MEDIA = {"type": None, "file_id": None}
 STARS_MEDIA = {"type": None, "file_id": None}
 
-# Others folder (VPN, Google Voice, Gmail -> Old Gmail / New Gmail) with .txt stock
+# Others folder (VPN, Google Voice, Gmail -> Old Gmail / New Gmail) with .txt / text stock
 OTHERS_CATEGORIES = {
     "vpn": {
         "title_en": "VPN",
@@ -283,7 +283,7 @@ def save_panel_deposit_control():
     })
 
 
-# ----------------- OTHERS (.txt) STOCK HELPERS -----------------
+# ----------------- OTHERS (.txt & TEXT) STOCK HELPERS -----------------
 def _split_cred_line(line):
     raw = line.strip()
     if not raw:
@@ -291,7 +291,8 @@ def _split_cred_line(line):
     for sep in (":", "|", ";", "\t"):
         if sep in raw:
             return [p.strip() for p in raw.split(sep)]
-    return [raw]
+    parts = raw.split()
+    return [p.strip() for p in parts if p.strip()]
 
 
 def parse_others_txt_entries(cat_key, raw_text):
@@ -364,6 +365,31 @@ def _append_others_txt_stock(target, raw_text):
         total_stock = len(item["stock_entries"])
     save_others_shop_settings()
     return len(parsed), total_stock, cat_key, sub_key, item_key
+
+
+def _handle_others_stock_text_input(message, user_id, target_key, raw_text):
+    clean_text = (raw_text or "").strip()
+    if not clean_text:
+        bot.send_message(message.chat.id, "❌ Empty text. Send a `.txt` file or `email:password` lines (or /cancel).")
+        return True
+
+    added_cnt, total_stk, cat_key, sub_key, item_key = _append_others_txt_stock(target_key, clean_text)
+    if added_cnt == 0:
+        fmt = "gmail:password" if cat_key == "vpn" else "gmail:password:recovery:2fa (recovery & 2fa optional)"
+        bot.send_message(
+            message.chat.id,
+            f"⚠️ No valid lines found.\nFormat per line: <code>{fmt}</code>\nSend another line / `.txt` file or /cancel.",
+            parse_mode="HTML",
+        )
+        return True
+
+    bot.send_message(
+        message.chat.id,
+        f"✅ Added <b>{added_cnt}</b> items! Total Stock: <b>{total_stk}</b>\nSend more lines or another <code>.txt</code> file, or tap Back / /cancel.",
+        parse_mode="HTML",
+        reply_markup=get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=sub_key),
+    )
+    return True
 
 
 # ----------------- COUNTRY FLAG, CHINESE NAME & REGION HELPER -----------------
@@ -1995,11 +2021,11 @@ def handle_document_uploads(message):
 
     # Upload one or multiple .txt stock files for Others (VPN / Google Voice / Gmail)
     if cur_state.startswith("waiting_oth_txt_") and is_admin(user_id):
-        target_key = cur_state.replace("waiting_oth_txt_", "")
+        target_key = cur_state.replace("waiting_oth_txt_", "", 1)
         fname = (message.document.file_name or "").lower()
         mime = (message.document.mime_type or "").lower()
         if not (fname.endswith(".txt") or mime.startswith("text/")):
-            bot.send_message(message.chat.id, "❌ Please upload a <code>.txt</code> file (or /cancel).", parse_mode="HTML")
+            bot.send_message(message.chat.id, "❌ Please upload a <code>.txt</code> file or type/paste lines (or /cancel).", parse_mode="HTML")
             return
         try:
             file_info = bot.get_file(message.document.file_id)
@@ -2016,7 +2042,7 @@ def handle_document_uploads(message):
             return
         bot.send_message(
             message.chat.id,
-            f"✅ Added <b>{added_cnt}</b> items! Total Stock: <b>{total_stk}</b>\nSend another <code>.txt</code> file or tap Back / /cancel.",
+            f"✅ Added <b>{added_cnt}</b> items! Total Stock: <b>{total_stk}</b>\nSend another <code>.txt</code> file or type/paste lines, or tap Back / /cancel.",
             parse_mode="HTML",
             reply_markup=get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=sub_key),
         )
@@ -2057,6 +2083,16 @@ def handle_all_messages(message):
     with state_lock:
         state = user_states.get(user_id, "")
 
+    # Others stock: accept both .txt files and typed/pasted lines one after another
+    if state.startswith("waiting_oth_txt_") and is_admin(user_id):
+        if text.strip() == "/cancel":
+            cancel_operation(message)
+            return
+        if message.content_type == "text":
+            target_key = state.replace("waiting_oth_txt_", "", 1)
+            _handle_others_stock_text_input(message, user_id, target_key, text)
+            return
+
     # Dev-only Note edits
     if state == "dev_edit_panel_note" and is_dev(user_id):
         note = text.strip()
@@ -2082,7 +2118,7 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, "✅ User Deposit Note updated!\n" + get_panel_deposit_control_text(), parse_mode="HTML", reply_markup=get_panel_deposit_control_keyboard())
         return
 
-    # Others folder Add & Edit states (no Duration; Name -> Price -> Upload .txt Stock)
+    # Others folder Add & Edit states (no Duration; Name -> Price -> Upload .txt / text Stock)
     if state == "waiting_oth_add_name" and is_admin(user_id):
         name = text.strip()
         if not name:
@@ -2708,7 +2744,7 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
             return
         price_per_unit = float(c_data.get("price", 1.00))
 
-        # Auto-delivery for Others (VPN / Google Voice / Gmail) from .txt stock
+        # Auto-delivery for Others (VPN / Google Voice / Gmail) from .txt / text stock
         if c_data.get("is_others"):
             cat_key = c_data.get("others_cat")
             sub_key = c_data.get("others_sub")
@@ -2980,7 +3016,9 @@ def handle_inline_clicks(call):
         bot.answer_callback_query(call.id)
         bot.send_message(
             call.message.chat.id,
-            f"📤 Send one or more <code>.txt</code> files for this item.\nFormat per line: <code>{fmt}</code>\nSend /cancel when finished.",
+            f"📤 Send one or more <code>.txt</code> files <b>or type/paste lines one after another</b>.\n"
+            f"Format per line: <code>{fmt}</code>\n"
+            f"Send /cancel when finished.",
             parse_mode="HTML",
         )
         return
