@@ -145,14 +145,14 @@ OTHERS_CATEGORIES = {
                 "title_en": "Old Gmail",
                 "title_zh": "老号 Gmail",
                 "items": {
-                    "og1": {"name": "Aged Gmail (2018-2022)", "price": 2.20, "stock_entries": []},
+                    "og1": {"name": "Old Gmail", "price": 2.20, "stock_entries": []},
                 },
             },
             "new_gmail": {
                 "title_en": "New Gmail",
                 "title_zh": "新号 Gmail",
                 "items": {
-                    "ng1": {"name": "Fresh Gmail", "price": 0.80, "stock_entries": []},
+                    "ng1": {"name": "New Gmail", "price": 0.80, "stock_entries": []},
                 },
             },
         },
@@ -584,7 +584,7 @@ COUNTRY_TO_REGION = {
     "guyana": "reg_america", "haiti": "reg_america", "honduras": "reg_america",
     "jamaica": "reg_america", "mexico": "reg_america", "nicaragua": "reg_america",
     "panama": "reg_america", "paraguay": "reg_america", "peru": "reg_america",
-    "puerto rico": "reg_america", "saint kitts and nevis": "reg_america",
+    "puerto rico": "reg_america", "qatar_skip": "reg_asia", "saint kitts and nevis": "reg_america",
     "saint lucia": "reg_america", "saint vincent and the grenadines": "reg_america",
     "suriname": "reg_america", "trinidad and tobago": "reg_america",
     "usa": "reg_america", "united states": "reg_america", "uruguay": "reg_america",
@@ -870,9 +870,9 @@ def sync_others_to_regions():
                     if not isinstance(iv, dict):
                         continue
                     iv.setdefault("stock_entries", [])
-                    label = f"[{s_title}] {iv.get('name', ik)}"
+                    label = s_title
                     region_items[f"{s_key}__{ik}"] = {
-                        "code": s_title,
+                        "code": "",
                         "price": float(iv.get("price", 0.0)),
                         "names": {"en": label, "zh": label},
                         "accounts": [],
@@ -890,7 +890,7 @@ def sync_others_to_regions():
                 iv.setdefault("stock_entries", [])
                 label = iv.get("name", ik)
                 region_items[ik] = {
-                    "code": cat.get("title_en", cat_key),
+                    "code": "",
                     "price": float(iv.get("price", 0.0)),
                     "names": {"en": label, "zh": label},
                     "accounts": [],
@@ -1373,7 +1373,7 @@ LANG = {
         "txid_prompt": "📤 Send payment TxID / Order ID or screenshot:\n\nOrder: <code>{order_id}</code>",
         "proof_sent": "✅ Proof sent to admin! Verification in progress.",
         "txid_used": "❌ This TxID / Order ID was already used!",
-        "country_detail": "{badge} {flag} <b>{name}</b> <code>({code})</code>\n━━━━━━━━━━━━━━━━━━\n💵 Price: <b>${price:.2f}</b>\n📦 Stock: <b>{stock}</b>\n━━━━━━━━━━━━━━━━━━",
+        "country_detail": "{badge} {flag} <b>{name}</b>{code_part}\n━━━━━━━━━━━━━━━━━━\n💵 Price: <b>${price:.2f}</b>\n📦 Stock: <b>{stock}</b>\n━━━━━━━━━━━━━━━━━━",
         "select_qty_btn": "🛒 Select Quantity", "qty_header": "🔢 {flag} <b>{name}</b> — Choose quantity:",
         "enter_custom_qty": "🔢 Enter quantity (e.g., 4, 15):", "invalid_qty_zero": "❌ Enter a number greater than 0:",
         "invalid_qty_num": "❌ Invalid integer!", "product_not_found": "❌ Product not found.",
@@ -1428,7 +1428,7 @@ LANG = {
         "txid_prompt": "📤 请发送交易单号 (TxID) 或截图：\n\n订单：<code>{order_id}</code>",
         "proof_sent": "✅ 凭证已提交，请等待管理员审核。",
         "txid_used": "❌ 该 TxID / 订单号已被使用！",
-        "country_detail": "{badge} {flag} <b>{name}</b> <code>({code})</code>\n━━━━━━━━━━━━━━━━━━\n💵 单价：<b>${price:.2f}</b>\n📦 库存：<b>{stock}</b>\n━━━━━━━━━━━━━━━━━━",
+        "country_detail": "{badge} {flag} <b>{name}</b>{code_part}\n━━━━━━━━━━━━━━━━━━\n💵 单价：<b>${price:.2f}</b>\n📦 库存：<b>{stock}</b>\n━━━━━━━━━━━━━━━━━━",
         "select_qty_btn": "🛒 选择数量", "qty_header": "🔢 {flag} <b>{name}</b> — 选择数量：",
         "enter_custom_qty": "🔢 请输入数量（如 4、15）：", "invalid_qty_zero": "❌ 请输入大于 0 的整数：",
         "invalid_qty_num": "❌ 数字无效！", "product_not_found": "❌ 未找到该产品。",
@@ -1775,12 +1775,13 @@ def get_region_countries_keyboard(region_key, user_id):
         flag = "📦" if data.get("is_others") else get_country_flag(country, c_code)
         if data.get("is_others"):
             total_stock = len(data.get("stock_entries", []))
+            code_part = ""
         else:
             zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in data.get("zip_files", []) if isinstance(zf, dict))
             acc_count = len(data.get("accounts", [])) if isinstance(data.get("accounts"), list) else 0
             total_stock = acc_count + zip_stock_count
+            code_part = f" ({c_code})" if c_code else ""
         price_val = float(data.get("price", 0.0))
-        code_part = f" ({c_code})" if c_code else ""
         btn_text = f"{flag} {clean_name}{code_part} {stock_badge(total_stock)}[{total_stock}]" + (f" · ${price_val:.2f}" if SHOW_COUNTRY_PRICE else "")
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{region_key}__{country}"))
     markup.add(types.InlineKeyboardButton(t["back"], callback_data="back_to_products_menu"))
@@ -3004,7 +3005,7 @@ def handle_inline_clicks(call):
             temp_admin_data[f"oth_add_{user_id}"] = {"cat": cat_key, "sub": sub_key}
             user_states[user_id] = "waiting_oth_add_name"
         bot.answer_callback_query(call.id)
-        bot.send_message(call.message.chat.id, "🏷️ Send item Name (e.g., Surfshark, GV USA, Aged Gmail):")
+        bot.send_message(call.message.chat.id, "🏷️ Send item Name (e.g., Surfshark, GV USA, Old Gmail):")
         return
 
     if data.startswith("adm_oth_upload_txt_") and is_admin(user_id):
@@ -3462,7 +3463,8 @@ def handle_inline_clicks(call):
         region_key, country = data.replace("select_country_", "").split("__", 1)
         c_data = get_region_items(region_key).get(country, {})
         price = float(c_data.get("price", 1.0))
-        code = c_data.get("code", "")
+        code = "" if c_data.get("is_others") else c_data.get("code", "")
+        code_part = f" <code>({code})</code>" if code else ""
         flag = "📦" if c_data.get("is_others") else get_country_flag(country, code)
         raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
         name = format_country_display_name(country, raw_name, lang_code)
@@ -3472,7 +3474,7 @@ def handle_inline_clicks(call):
             types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
         )
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=name, code=code, price=price, stock=stock), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
+        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=name, code_part=code_part, price=price, stock=stock), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
     if data.startswith("buy_country_"):
