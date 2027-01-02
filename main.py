@@ -120,14 +120,14 @@ STARS_PLANS = {
 PREMIUM_MEDIA = {"type": None, "file_id": None}
 STARS_MEDIA = {"type": None, "file_id": None}
 
-# Others folder (VPN, Google Voice, Gmail -> Old Gmail / New Gmail) with .txt / text stock
+# Others folder (VPN with duration, Google Voice, Gmail -> Old Gmail / New Gmail) with .txt / text stock
 OTHERS_CATEGORIES = {
     "vpn": {
         "title_en": "VPN",
         "title_zh": "VPN",
         "items": {
-            "v1": {"name": "ExpressVPN", "price": 3.50, "stock_entries": []},
-            "v2": {"name": "NordVPN", "price": 3.00, "stock_entries": []},
+            "v1": {"name": "ExpressVPN", "duration": "30 days", "price": 3.50, "stock_entries": []},
+            "v2": {"name": "NordVPN", "duration": "30 days", "price": 3.00, "stock_entries": []},
         },
     },
     "gv": {
@@ -564,17 +564,17 @@ COUNTRY_TO_REGION = {
     "djibouti": "reg_africa", "egypt": "reg_africa", "equatorial guinea": "reg_africa",
     "eritrea": "reg_africa", "eswatini": "reg_africa", "ethiopia": "reg_africa",
     "gabon": "reg_africa", "gambia": "reg_africa", "ghana": "reg_africa",
-    "guinea": "reg_africa", "guinea-bissau": "reg_africa", "ivory coast": "reg_africa",
-    "kenya": "reg_africa", "lesotho": "reg_africa", "liberia": "reg_africa",
-    "libya": "reg_africa", "madagascar": "reg_africa", "malawi": "reg_africa",
-    "mali": "reg_africa", "mauritania": "reg_africa", "mauritius": "reg_africa",
-    "morocco": "reg_africa", "mozambique": "reg_africa", "namibia": "reg_africa",
-    "niger": "reg_africa", "nigeria": "reg_africa", "rwanda": "reg_africa",
-    "sao tome and principe": "reg_africa", "senegal": "reg_africa", "seychelles": "reg_africa",
-    "sierra leone": "reg_africa", "somalia": "reg_africa", "south africa": "reg_africa",
-    "south sudan": "reg_africa", "sudan": "reg_africa", "swaziland": "reg_africa",
-    "togo": "reg_africa", "tunisia": "reg_africa", "uganda": "reg_africa",
-    "zambia": "reg_africa", "zimbabwe": "reg_africa",
+    "greece_skip": "reg_europe", "guinea": "reg_africa", "guinea-bissau": "reg_africa",
+    "ivory coast": "reg_africa", "kenya": "reg_africa", "lesotho": "reg_africa",
+    "liberia": "reg_africa", "libya": "reg_africa", "madagascar": "reg_africa",
+    "malawi": "reg_africa", "mali": "reg_africa", "mauritania": "reg_africa",
+    "mauritius": "reg_africa", "morocco": "reg_africa", "mozambique": "reg_africa",
+    "namibia": "reg_africa", "niger": "reg_africa", "nigeria": "reg_africa",
+    "rwanda": "reg_africa", "sao tome and principe": "reg_africa", "senegal": "reg_africa",
+    "seychelles": "reg_africa", "sierra leone": "reg_africa", "somalia": "reg_africa",
+    "south africa": "reg_africa", "south sudan": "reg_africa", "sudan": "reg_africa",
+    "swaziland": "reg_africa", "togo": "reg_africa", "tunisia": "reg_africa",
+    "uganda": "reg_africa", "zambia": "reg_africa", "zimbabwe": "reg_africa",
     "antigua and barbuda": "reg_america", "argentina": "reg_america", "bahamas": "reg_america",
     "barbados": "reg_america", "belize": "reg_america", "bolivia": "reg_america",
     "brazil": "reg_america", "canada": "reg_america", "chile": "reg_america",
@@ -851,7 +851,7 @@ product_inventory = {"Regions": make_default_regions_copy()}
 
 
 def sync_others_to_regions():
-    """Mirror Others (VPN, Google Voice, Gmail -> Old/New Gmail) & live .txt stock into Select a Region."""
+    """Mirror Others (VPN with duration, Google Voice, Gmail -> Old/New Gmail) & live .txt stock into Select a Region."""
     regions = get_regions_dict(create_if_missing=True)
     mapping = [
         ("reg_vpn", "vpn", "🟠 VPN"),
@@ -873,6 +873,7 @@ def sync_others_to_regions():
                     label = s_title
                     region_items[f"{s_key}__{ik}"] = {
                         "code": "",
+                        "duration": "",
                         "price": float(iv.get("price", 0.0)),
                         "names": {"en": label, "zh": label},
                         "accounts": [],
@@ -888,9 +889,11 @@ def sync_others_to_regions():
                 if not isinstance(iv, dict):
                     continue
                 iv.setdefault("stock_entries", [])
+                dur = iv.get("duration", "") if cat_key == "vpn" else ""
                 label = iv.get("name", ik)
                 region_items[ik] = {
                     "code": "",
+                    "duration": dur,
                     "price": float(iv.get("price", 0.0)),
                     "names": {"en": label, "zh": label},
                     "accounts": [],
@@ -1088,6 +1091,8 @@ def load_others_shop_settings():
                     for ik, iv in loaded["items"].items():
                         if isinstance(iv, dict):
                             iv.setdefault("stock_entries", [])
+                            if cat_key == "vpn":
+                                iv.setdefault("duration", "30 days")
                     default_cat["items"] = loaded["items"]
                 if "subfolders" in default_cat and isinstance(loaded.get("subfolders"), dict):
                     for s_key, s_def in default_cat["subfolders"].items():
@@ -1373,7 +1378,7 @@ LANG = {
         "txid_prompt": "📤 Send payment TxID / Order ID or screenshot:\n\nOrder: <code>{order_id}</code>",
         "proof_sent": "✅ Proof sent to admin! Verification in progress.",
         "txid_used": "❌ This TxID / Order ID was already used!",
-        "country_detail": "{badge} {flag} <b>{name}</b>{code_part}\n━━━━━━━━━━━━━━━━━━\n💵 Price: <b>${price:.2f}</b>\n📦 Stock: <b>{stock}</b>\n━━━━━━━━━━━━━━━━━━",
+        "country_detail": "{badge} {flag} <b>{name}</b>{code_part}\n━━━━━━━━━━━━━━━━━━\n💵 Price: <b>${price:.2f}</b>\n📦 Stock: <b>{stock}</b>{duration_line}\n━━━━━━━━━━━━━━━━━━",
         "select_qty_btn": "🛒 Select Quantity", "qty_header": "🔢 {flag} <b>{name}</b> — Choose quantity:",
         "enter_custom_qty": "🔢 Enter quantity (e.g., 4, 15):", "invalid_qty_zero": "❌ Enter a number greater than 0:",
         "invalid_qty_num": "❌ Invalid integer!", "product_not_found": "❌ Product not found.",
@@ -1428,7 +1433,7 @@ LANG = {
         "txid_prompt": "📤 请发送交易单号 (TxID) 或截图：\n\n订单：<code>{order_id}</code>",
         "proof_sent": "✅ 凭证已提交，请等待管理员审核。",
         "txid_used": "❌ 该 TxID / 订单号已被使用！",
-        "country_detail": "{badge} {flag} <b>{name}</b>{code_part}\n━━━━━━━━━━━━━━━━━━\n💵 单价：<b>${price:.2f}</b>\n📦 库存：<b>{stock}</b>\n━━━━━━━━━━━━━━━━━━",
+        "country_detail": "{badge} {flag} <b>{name}</b>{code_part}\n━━━━━━━━━━━━━━━━━━\n💵 单价：<b>${price:.2f}</b>\n📦 库存：<b>{stock}</b>{duration_line}\n━━━━━━━━━━━━━━━━━━",
         "select_qty_btn": "🛒 选择数量", "qty_header": "🔢 {flag} <b>{name}</b> — 选择数量：",
         "enter_custom_qty": "🔢 请输入数量（如 4、15）：", "invalid_qty_zero": "❌ 请输入大于 0 的整数：",
         "invalid_qty_num": "❌ 数字无效！", "product_not_found": "❌ 未找到该产品。",
@@ -1705,8 +1710,9 @@ def get_admin_others_items_keyboard(cat_key, user_id, sub_key=None):
         name = item.get("name", item_key)
         stk = get_others_item_stock(item)
         price = float(item.get("price", 0.0))
+        dur_tag = f" | {item.get('duration')}" if cat_key == "vpn" and item.get("duration") else ""
         cb_target = f"{cat_key}__{sub_key}__{item_key}" if sub_key else f"{cat_key}__{item_key}"
-        markup.add(types.InlineKeyboardButton(f"✏️ {name} | Stock: {stk} | ${price:.2f}", callback_data=f"adm_oth_edit_menu_{cb_target}"))
+        markup.add(types.InlineKeyboardButton(f"✏️ {name}{dur_tag} | Stock: {stk} | ${price:.2f}", callback_data=f"adm_oth_edit_menu_{cb_target}"))
     markup.add(
         types.InlineKeyboardButton(f"➕ Add {title}", callback_data=add_cb),
         types.InlineKeyboardButton(t["back"], callback_data=back_cb),
@@ -1724,6 +1730,11 @@ def get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=None):
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
         types.InlineKeyboardButton(f"🏷️ Edit Name ({item.get('name', '')})", callback_data=f"adm_oth_ef_name_{target}"),
+    )
+    if cat_key == "vpn":
+        dur_val = item.get("duration") or "Not set"
+        markup.add(types.InlineKeyboardButton(f"⏳ Edit Duration ({dur_val})", callback_data=f"adm_oth_ef_duration_{target}"))
+    markup.add(
         types.InlineKeyboardButton(f"💵 Edit Price (${float(item.get('price', 0.0)):.2f})", callback_data=f"adm_oth_ef_price_{target}"),
         types.InlineKeyboardButton(f"📤 Upload .txt Stock ({stk})", callback_data=f"adm_oth_upload_txt_{target}"),
         types.InlineKeyboardButton("🗑️ Delete Item", callback_data=f"adm_oth_del_{target}"),
@@ -1782,7 +1793,8 @@ def get_region_countries_keyboard(region_key, user_id):
             total_stock = acc_count + zip_stock_count
             code_part = f" ({c_code})" if c_code else ""
         price_val = float(data.get("price", 0.0))
-        btn_text = f"{flag} {clean_name}{code_part} {stock_badge(total_stock)}[{total_stock}]" + (f" · ${price_val:.2f}" if SHOW_COUNTRY_PRICE else "")
+        dur_part = f" · ⏳ {data['duration']}" if data.get("is_others") and data.get("others_cat") == "vpn" and data.get("duration") else ""
+        btn_text = f"{flag} {clean_name}{code_part}{dur_part} {stock_badge(total_stock)}[{total_stock}]" + (f" · ${price_val:.2f}" if SHOW_COUNTRY_PRICE else "")
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{region_key}__{country}"))
     markup.add(types.InlineKeyboardButton(t["back"], callback_data="back_to_products_menu"))
     markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
@@ -2119,14 +2131,30 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, "✅ User Deposit Note updated!\n" + get_panel_deposit_control_text(), parse_mode="HTML", reply_markup=get_panel_deposit_control_keyboard())
         return
 
-    # Others folder Add & Edit states (no Duration; Name -> Price -> Upload .txt / text Stock)
+    # Others folder Add & Edit states (VPN: Name -> Duration -> Price; Others: Name -> Price)
     if state == "waiting_oth_add_name" and is_admin(user_id):
         name = text.strip()
         if not name:
             bot.send_message(message.chat.id, "❌ Name cannot be empty.")
             return
         with state_lock:
-            temp_admin_data.setdefault(f"oth_add_{user_id}", {})["name"] = name
+            draft = temp_admin_data.setdefault(f"oth_add_{user_id}", {})
+            draft["name"] = name
+            if draft.get("cat") == "vpn":
+                user_states[user_id] = "waiting_oth_add_duration"
+                bot.send_message(message.chat.id, "⏳ Send VPN Duration (e.g., 30 days, 1 month, 1 year):")
+                return
+            user_states[user_id] = "waiting_oth_add_price"
+        bot.send_message(message.chat.id, "💵 Send Price in USDT (e.g., 3.50):")
+        return
+
+    if state == "waiting_oth_add_duration" and is_admin(user_id):
+        dur = text.strip()
+        if not dur:
+            bot.send_message(message.chat.id, "❌ Duration cannot be empty.")
+            return
+        with state_lock:
+            temp_admin_data.setdefault(f"oth_add_{user_id}", {})["duration"] = dur
             user_states[user_id] = "waiting_oth_add_price"
         bot.send_message(message.chat.id, "💵 Send Price in USDT (e.g., 3.50):")
         return
@@ -2146,6 +2174,7 @@ def handle_all_messages(message):
             item_key = f"{cat_key[:1]}_{uuid.uuid4().hex[:6]}"
             entry = {
                 "name": draft.get("name", "Item"),
+                "duration": draft.get("duration", "30 days") if cat_key == "vpn" else "",
                 "price": round(price, 3),
                 "stock_entries": [],
             }
@@ -2768,8 +2797,10 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
             user_balances[user_id] = round(bal - total_price, 3)
             order_id = f"OTH-{uuid.uuid4().hex[:8].upper()}"
             item_label = c_data.get("names", {}).get("en", item_key)
+            dur_val = item_ref.get("duration", "") if cat_key == "vpn" else ""
+            dur_suffix = f" [{dur_val}]" if dur_val else ""
             user_purchases.setdefault(user_id, []).append({
-                "text": f"Others {item_label} x{qty} ({order_id}) {total_price:.3f} USDT",
+                "text": f"Others {item_label}{dur_suffix} x{qty} ({order_id}) {total_price:.3f} USDT",
                 "qty": qty,
                 "amount": total_price,
                 "timestamp": time.time(),
@@ -2783,10 +2814,11 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
         save_others_shop_settings()
         lines = [entry.get("raw", "") if isinstance(entry, dict) else str(entry) for entry in popped]
         file_buf = io.BytesIO("\n".join(lines).encode("utf-8"))
+        dur_line = f"\n⏳ Duration: <b>{dur_val}</b>" if dur_val else ""
         caption = (
             f"✅🎉 <b>Purchase Successful!</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"📦 Item: <b>{item_label}</b>\n"
+            f"📦 Item: <b>{item_label}</b>{dur_line}\n"
             f"🔢 Qty: <b>{qty}</b>\n"
             f"💵 Paid: <b>${total_price:.2f}</b>\n"
             f"💎 Balance: <b>${user_balances[user_id]:.2f}</b>\n"
@@ -2795,7 +2827,7 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
         bot.send_document(chat_id, document=file_buf, visible_file_name=f"{order_id}_{qty}pcs.txt", caption=caption, parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
         for adm_id in get_all_admin_notify_ids():
             try:
-                bot.send_message(adm_id, f"📦 <b>Others Order</b> · Buyer <code>{user_id}</code> · <b>{item_label}</b> x{qty} · <b>${total_price:.2f}</b> · Left: <b>{remaining}</b> · <code>{order_id}</code>", parse_mode="HTML")
+                bot.send_message(adm_id, f"📦 <b>Others Order</b> · Buyer <code>{user_id}</code> · <b>{item_label}</b>{dur_suffix} x{qty} · <b>${total_price:.2f}</b> · Left: <b>{remaining}</b> · <code>{order_id}</code>", parse_mode="HTML")
             except Exception:
                 pass
         return
@@ -2940,7 +2972,7 @@ def handle_inline_clicks(call):
         send_force_join_prompt(call.message.chat.id, user_id)
         return
 
-    # Others folder callbacks (VPN, Google Voice, Gmail -> Old Gmail / New Gmail)
+    # Others folder callbacks (VPN with duration, Google Voice, Gmail -> Old Gmail / New Gmail)
     if data == "admin_others_folder" and is_admin(user_id):
         bot.answer_callback_query(call.id)
         bot.edit_message_text(
@@ -3039,9 +3071,10 @@ def handle_inline_clicks(call):
             bot.answer_callback_query(call.id, "Item not found", show_alert=True)
             return
         stk = get_others_item_stock(item)
+        dur_line = f"\n⏳ Duration: <b>{item.get('duration') or 'Not set'}</b>" if cat_key == "vpn" else ""
         txt = (
             f"✏️ <b>Edit {title} Item</b>\n"
-            f"🏷️ Name: <b>{item.get('name')}</b>\n"
+            f"🏷️ Name: <b>{item.get('name')}</b>{dur_line}\n"
             f"💵 Price: <b>${float(item.get('price', 0.0)):.2f}</b>\n"
             f"📦 Stock: <b>{stk}</b>"
         )
@@ -3056,6 +3089,7 @@ def handle_inline_clicks(call):
             user_states[user_id] = f"waiting_oth_edit_{field}_{target}"
         prompts = {
             "name": "🏷️ Send new Name:",
+            "duration": "⏳ Send new VPN Duration (e.g., 30 days, 1 month, 1 year):",
             "price": "💵 Send new Price in USDT (e.g., 2.50):",
         }
         bot.answer_callback_query(call.id)
@@ -3469,12 +3503,14 @@ def handle_inline_clicks(call):
         raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
         name = format_country_display_name(country, raw_name, lang_code)
         stock = len(c_data.get("stock_entries", [])) if c_data.get("is_others") else (len(c_data.get("accounts", [])) + sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict)))
+        dur_val = c_data.get("duration", "") if c_data.get("is_others") and c_data.get("others_cat") == "vpn" else ""
+        duration_line = f"\n⏳ Duration: <b>{dur_val}</b>" if dur_val else ""
         markup = types.InlineKeyboardMarkup(row_width=1).add(
             types.InlineKeyboardButton(t["select_qty_btn"], callback_data=f"buy_country_{region_key}__{country}"),
             types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
         )
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=name, code_part=code_part, price=price, stock=stock), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
+        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=name, code_part=code_part, price=price, stock=stock, duration_line=duration_line), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
     if data.startswith("buy_country_"):
