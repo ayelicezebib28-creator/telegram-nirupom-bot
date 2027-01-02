@@ -120,7 +120,7 @@ STARS_PLANS = {
 PREMIUM_MEDIA = {"type": None, "file_id": None}
 STARS_MEDIA = {"type": None, "file_id": None}
 
-# Others folder (VPN, Google Voice, Gmail)
+# Others folder (VPN, Google Voice, Gmail -> Old Gmail / New Gmail)
 OTHERS_CATEGORIES = {
     "vpn": {
         "title_en": "VPN",
@@ -140,9 +140,23 @@ OTHERS_CATEGORIES = {
     "gmail": {
         "title_en": "Gmail",
         "title_zh": "Gmail",
-        "items": {
-            "m1": {"name": "Aged Gmail", "duration": "30 Days Warranty", "price": 1.20},
+        "subfolders": {
+            "old_gmail": {
+                "title_en": "Old Gmail",
+                "title_zh": "老号 Gmail",
+                "items": {
+                    "og1": {"name": "Aged Gmail (2018-2022)", "duration": "30 Days Warranty", "price": 2.20},
+                },
+            },
+            "new_gmail": {
+                "title_en": "New Gmail",
+                "title_zh": "新号 Gmail",
+                "items": {
+                    "ng1": {"name": "Fresh Gmail", "duration": "7 Days Warranty", "price": 0.80},
+                },
+            },
         },
+        "items": {},
     },
 }
 
@@ -174,6 +188,9 @@ REGION_COLOR_BADGES = {
     "reg_africa": "🟢",
     "reg_america": "🟡",
     "reg_oceania": "🟣",
+    "reg_vpn": "🟠",
+    "reg_gv": "🩵",
+    "reg_gmail": "🟤",
 }
 
 
@@ -412,8 +429,8 @@ COUNTRY_TO_REGION = {
     "qatar": "reg_asia", "saudi arabia": "reg_asia", "singapore": "reg_asia",
     "south korea": "reg_asia", "korea": "reg_asia", "sri lanka": "reg_asia",
     "syria": "reg_asia", "taiwan": "reg_asia", "tajikistan": "reg_asia",
-    "thailand": "reg_asia", "turkey": "reg_asia", "turkmenistan": "reg_asia",
-    "uae": "reg_asia", "united arab emirates": "reg_asia",
+    "tanzania": "reg_africa", "thailand": "reg_asia", "turkey": "reg_asia",
+    "turkmenistan": "reg_asia", "uae": "reg_asia", "united arab emirates": "reg_asia",
     "uzbekistan": "reg_asia", "vietnam": "reg_asia", "yemen": "reg_asia",
     "albania": "reg_europe", "andorra": "reg_europe", "austria": "reg_europe",
     "belarus": "reg_europe", "belgium": "reg_europe", "bosnia": "reg_europe",
@@ -447,8 +464,8 @@ COUNTRY_TO_REGION = {
     "sao tome and principe": "reg_africa", "senegal": "reg_africa", "seychelles": "reg_africa",
     "sierra leone": "reg_africa", "somalia": "reg_africa", "south africa": "reg_africa",
     "south sudan": "reg_africa", "sudan": "reg_africa", "swaziland": "reg_africa",
-    "tanzania": "reg_africa", "togo": "reg_africa", "tunisia": "reg_africa",
-    "uganda": "reg_africa", "zambia": "reg_africa", "zimbabwe": "reg_africa",
+    "togo": "reg_africa", "tunisia": "reg_africa", "uganda": "reg_africa",
+    "zambia": "reg_africa", "zimbabwe": "reg_africa",
     "antigua and barbuda": "reg_america", "argentina": "reg_america", "bahamas": "reg_america",
     "barbados": "reg_america", "belize": "reg_america", "bolivia": "reg_america",
     "brazil": "reg_america", "canada": "reg_america", "chile": "reg_america",
@@ -547,7 +564,7 @@ def get_region_display_text(r_key, r_data, lang_code="en"):
                 title = str(fallback).strip()
     if not title:
         title = str(r_key).strip()
-    if title.startswith(("🔴", "🔵", "🟢", "🟡", "🟣", "🌈")):
+    if title.startswith(("🔴", "🔵", "🟢", "🟡", "🟣", "🟠", "🩵", "🟤", "🌈")):
         return title
     return f"{badge} {title}"
 
@@ -566,10 +583,13 @@ def get_region_stock_and_price(r_key, r_data):
             for c_data in items.values():
                 if not isinstance(c_data, dict):
                     continue
-                zip_list = c_data.get("zip_files", [])
-                zip_cnt = sum(len(zf.get("extracted_files", [])) for zf in zip_list if isinstance(zf, dict))
-                acc_cnt = len(c_data.get("accounts", [])) if isinstance(c_data.get("accounts"), list) else 0
-                total_stock += acc_cnt + zip_cnt
+                if "zip_files" in c_data or "accounts" in c_data:
+                    zip_list = c_data.get("zip_files", [])
+                    zip_cnt = sum(len(zf.get("extracted_files", [])) for zf in zip_list if isinstance(zf, dict))
+                    acc_cnt = len(c_data.get("accounts", [])) if isinstance(c_data.get("accounts"), list) else 0
+                    total_stock += acc_cnt + zip_cnt
+                else:
+                    total_stock += 1
                 try:
                     prices.append(float(c_data.get("price", 0.0)))
                 except (TypeError, ValueError):
@@ -721,6 +741,89 @@ def make_default_regions_copy():
 product_inventory = {"Regions": make_default_regions_copy()}
 
 
+def get_others_category_items(cat_key, sub_key=None):
+    cat = OTHERS_CATEGORIES.get(cat_key, {})
+    if not isinstance(cat, dict):
+        return {}
+    if sub_key:
+        sub = (cat.get("subfolders") or {}).get(sub_key, {})
+        return sub.get("items", {}) if isinstance(sub, dict) else {}
+    if cat_key == "gmail" and isinstance(cat.get("subfolders"), dict):
+        merged = {}
+        for s_key, s_data in cat["subfolders"].items():
+            if isinstance(s_data, dict):
+                s_title = s_data.get("title_en", s_key)
+                for ik, iv in (s_data.get("items") or {}).items():
+                    if isinstance(iv, dict):
+                        entry = dict(iv)
+                        entry["_sub_key"] = s_key
+                        entry["_sub_title"] = s_title
+                        merged[f"{s_key}__{ik}"] = entry
+        return merged
+    return cat.get("items", {}) if isinstance(cat.get("items"), dict) else {}
+
+
+def sync_others_to_regions():
+    """Mirror Others (VPN, Google Voice, Gmail -> Old/New Gmail) into Select a Region."""
+    regions = get_regions_dict(create_if_missing=True)
+    mapping = [
+        ("reg_vpn", "vpn", "🟠 VPN"),
+        ("reg_gv", "gv", "🩵 Google Voice"),
+        ("reg_gmail", "gmail", "🟤 Gmail"),
+    ]
+    for r_key, cat_key, title in mapping:
+        cat = OTHERS_CATEGORIES.get(cat_key, {})
+        region_items = {}
+        if cat_key == "gmail" and isinstance(cat.get("subfolders"), dict):
+            for s_key, s_data in cat["subfolders"].items():
+                if not isinstance(s_data, dict):
+                    continue
+                s_title = s_data.get("title_en", s_key)
+                for ik, iv in (s_data.get("items") or {}).items():
+                    if not isinstance(iv, dict):
+                        continue
+                    label = f"[{s_title}] {iv.get('name', ik)} ({iv.get('duration', '')})"
+                    region_items[f"{s_title}__{ik}"] = {
+                        "code": s_title,
+                        "price": float(iv.get("price", 0.0)),
+                        "duration": iv.get("duration", ""),
+                        "names": {"en": label, "zh": label},
+                        "accounts": [],
+                        "zip_files": [],
+                        "is_others": True,
+                        "others_cat": cat_key,
+                        "others_sub": s_key,
+                        "others_item_key": ik,
+                    }
+        else:
+            for ik, iv in (cat.get("items") or {}).items():
+                if not isinstance(iv, dict):
+                    continue
+                label = f"{iv.get('name', ik)} ({iv.get('duration', '')})"
+                region_items[ik] = {
+                    "code": iv.get("duration", ""),
+                    "price": float(iv.get("price", 0.0)),
+                    "duration": iv.get("duration", ""),
+                    "names": {"en": label, "zh": label},
+                    "accounts": [],
+                    "zip_files": [],
+                    "is_others": True,
+                    "others_cat": cat_key,
+                    "others_sub": None,
+                    "others_item_key": ik,
+                }
+        regions[r_key] = {
+            "title": title,
+            "label_en": title,
+            "label_zh": title,
+            "subtitle": "Others category",
+            "items": region_items,
+            "is_others_region": True,
+            "others_cat": cat_key,
+        }
+    invalidate_stats_cache()
+
+
 def get_regions_dict(create_if_missing=False):
     global product_inventory
     if not isinstance(product_inventory, dict):
@@ -775,6 +878,8 @@ def reorganize_inventory_by_region(inv):
             regions[r_key] = {"title": r_def["title"], "label_en": r_def["label_en"], "label_zh": r_def["label_zh"], "subtitle": r_def["subtitle"], "items": {}}
         regions[r_key].setdefault("items", {})
     for r_key, r_data in list(regions.items()):
+        if r_key in {"reg_vpn", "reg_gv", "reg_gmail"} or (isinstance(r_data, dict) and r_data.get("is_others_region")):
+            continue
         items = r_data.get("items")
         if not isinstance(items, dict):
             continue
@@ -877,6 +982,7 @@ def save_telegram_shop_settings():
 
 
 def save_others_shop_settings():
+    sync_others_to_regions()
     fb_put("others_shop_settings", OTHERS_CATEGORIES)
 
 
@@ -891,6 +997,12 @@ def load_others_shop_settings():
                 default_cat["title_zh"] = loaded.get("title_zh", default_cat["title_zh"])
                 if isinstance(loaded.get("items"), dict):
                     default_cat["items"] = loaded["items"]
+                if "subfolders" in default_cat and isinstance(loaded.get("subfolders"), dict):
+                    for s_key, s_def in default_cat["subfolders"].items():
+                        s_loaded = loaded["subfolders"].get(s_key)
+                        if isinstance(s_loaded, dict) and isinstance(s_loaded.get("items"), dict):
+                            s_def["items"] = s_loaded["items"]
+    sync_others_to_regions()
 
 
 def _safe_int_dict(raw, caster):
@@ -1142,7 +1254,7 @@ LANG = {
             "{contact_block}"
         ),
         "products": "🛍️🌈 <b>Select a Region</b> 🌈🛍️\n━━━━━━━━━━━━━━━━━━\n🟢 In Stock   🟡 Low Stock   🔴 Sold Out\n⚠️ <i>Test a small quantity first; no post-use refund.</i>",
-        "region_countries": "📁 {region_name}\n━━━━━━━━━━━━━━━━━━\n🌍 <b>Select a country:</b>",
+        "region_countries": "📁 {region_name}\n━━━━━━━━━━━━━━━━━━\n🌍 <b>Select a country / item:</b>",
         "deposit": "💎💳 <b>Select Deposit Amount (USDT):</b>",
         "support": "🎧💙 <b>Support Center</b>\n━━━━━━━━━━━━━━━━━━\n{contact_block}",
         "stars": "🌈🌈 <b>Shop balance synced</b> 🌈🌈\n\n🎁 <b>24/7 activation</b> 🎁 <b>Official delivery</b>",
@@ -1457,48 +1569,75 @@ def get_admin_others_folder_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     for cat_key, cat_data in OTHERS_CATEGORIES.items():
-        count = len(cat_data.get("items", {}))
-        markup.add(
-            types.InlineKeyboardButton(
-                f"📂 {cat_data['title_en']} ({count})",
-                callback_data=f"adm_oth_cat_{cat_key}",
-            )
-        )
+        if cat_key == "gmail" and isinstance(cat_data.get("subfolders"), dict):
+            total_gm = sum(len(s.get("items", {})) for s in cat_data["subfolders"].values() if isinstance(s, dict))
+            markup.add(types.InlineKeyboardButton(f"📂 Gmail ({total_gm})", callback_data="adm_oth_gmail_subs"))
+        else:
+            count = len(cat_data.get("items", {}))
+            markup.add(types.InlineKeyboardButton(f"📂 {cat_data['title_en']} ({count})", callback_data=f"adm_oth_cat_{cat_key}"))
     markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
     return markup
 
 
-def get_admin_others_items_keyboard(cat_key, user_id):
+def get_admin_gmail_subfolders_keyboard(user_id):
+    t = LANG[get_lang(user_id)]
+    subs = OTHERS_CATEGORIES.get("gmail", {}).get("subfolders", {})
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for sub_key, sub_data in subs.items():
+        count = len(sub_data.get("items", {}))
+        markup.add(types.InlineKeyboardButton(f"📁 {sub_data.get('title_en', sub_key)} ({count})", callback_data=f"adm_oth_sub_gmail__{sub_key}"))
+    markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_others_folder"))
+    return markup
+
+
+def get_admin_others_items_keyboard(cat_key, user_id, sub_key=None):
     t = LANG[get_lang(user_id)]
     cat = OTHERS_CATEGORIES.get(cat_key, {"items": {}})
+    if sub_key:
+        sub_obj = (cat.get("subfolders") or {}).get(sub_key, {})
+        items = sub_obj.get("items", {})
+        title = f"{cat.get('title_en', cat_key)} / {sub_obj.get('title_en', sub_key)}"
+        add_cb = f"adm_oth_add_{cat_key}__{sub_key}"
+        back_cb = "adm_oth_gmail_subs"
+    else:
+        items = cat.get("items", {})
+        title = cat.get("title_en", cat_key)
+        add_cb = f"adm_oth_add_{cat_key}"
+        back_cb = "admin_others_folder"
+
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for item_key, item in cat.get("items", {}).items():
+    for item_key, item in items.items():
         name = item.get("name", item_key)
         dur = item.get("duration", "-")
         price = float(item.get("price", 0.0))
-        markup.add(
-            types.InlineKeyboardButton(
-                f"✏️ {name} | {dur} | ${price:.2f}",
-                callback_data=f"adm_oth_edit_menu_{cat_key}__{item_key}",
-            )
-        )
+        cb_target = f"{cat_key}__{sub_key}__{item_key}" if sub_key else f"{cat_key}__{item_key}"
+        markup.add(types.InlineKeyboardButton(f"✏️ {name} | {dur} | ${price:.2f}", callback_data=f"adm_oth_edit_menu_{cb_target}"))
     markup.add(
-        types.InlineKeyboardButton(f"➕ Add {cat.get('title_en', cat_key)}", callback_data=f"adm_oth_add_{cat_key}"),
-        types.InlineKeyboardButton(t["back"], callback_data="admin_others_folder"),
+        types.InlineKeyboardButton(f"➕ Add {title}", callback_data=add_cb),
+        types.InlineKeyboardButton(t["back"], callback_data=back_cb),
     )
     return markup
 
 
-def get_admin_others_edit_keyboard(cat_key, item_key, user_id):
+def get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=None):
     t = LANG[get_lang(user_id)]
-    item = OTHERS_CATEGORIES.get(cat_key, {}).get("items", {}).get(item_key, {})
+    cat = OTHERS_CATEGORIES.get(cat_key, {})
+    if sub_key:
+        item = (cat.get("subfolders") or {}).get(sub_key, {}).get("items", {}).get(item_key, {})
+        target = f"{cat_key}__{sub_key}__{item_key}"
+        back_cb = f"adm_oth_sub_{cat_key}__{sub_key}"
+    else:
+        item = cat.get("items", {}).get(item_key, {})
+        target = f"{cat_key}__{item_key}"
+        back_cb = f"adm_oth_cat_{cat_key}"
+
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton(f"🏷️ Edit Name ({item.get('name', '')})", callback_data=f"adm_oth_ef_name_{cat_key}__{item_key}"),
-        types.InlineKeyboardButton(f"⏳ Edit Duration ({item.get('duration', '')})", callback_data=f"adm_oth_ef_duration_{cat_key}__{item_key}"),
-        types.InlineKeyboardButton(f"💵 Edit Price (${float(item.get('price', 0.0)):.2f})", callback_data=f"adm_oth_ef_price_{cat_key}__{item_key}"),
-        types.InlineKeyboardButton("🗑️ Delete Item", callback_data=f"adm_oth_del_{cat_key}__{item_key}"),
-        types.InlineKeyboardButton(t["back"], callback_data=f"adm_oth_cat_{cat_key}"),
+        types.InlineKeyboardButton(f"🏷️ Edit Name ({item.get('name', '')})", callback_data=f"adm_oth_ef_name_{target}"),
+        types.InlineKeyboardButton(f"⏳ Edit Duration ({item.get('duration', '')})", callback_data=f"adm_oth_ef_duration_{target}"),
+        types.InlineKeyboardButton(f"💵 Edit Price (${float(item.get('price', 0.0)):.2f})", callback_data=f"adm_oth_ef_price_{target}"),
+        types.InlineKeyboardButton("🗑️ Delete Item", callback_data=f"adm_oth_del_{target}"),
+        types.InlineKeyboardButton(t["back"], callback_data=back_cb),
     )
     return markup
 
@@ -1543,10 +1682,13 @@ def get_region_countries_keyboard(region_key, user_id):
         c_code = data.get("code", "")
         raw_name = data.get("names", {}).get(lang_code, country) if isinstance(data.get("names"), dict) else country
         clean_name = format_country_display_name(country, raw_name, lang_code)
-        flag = get_country_flag(country, c_code)
-        zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in data.get("zip_files", []) if isinstance(zf, dict))
-        acc_count = len(data.get("accounts", [])) if isinstance(data.get("accounts"), list) else 0
-        total_stock = acc_count + zip_stock_count
+        flag = "📦" if data.get("is_others") else get_country_flag(country, c_code)
+        if data.get("is_others"):
+            total_stock = 1
+        else:
+            zip_stock_count = sum(len(zf.get("extracted_files", [])) for zf in data.get("zip_files", []) if isinstance(zf, dict))
+            acc_count = len(data.get("accounts", [])) if isinstance(data.get("accounts"), list) else 0
+            total_stock = acc_count + zip_stock_count
         price_val = float(data.get("price", 0.0))
         code_part = f" ({c_code})" if c_code else ""
         btn_text = f"{flag} {clean_name}{code_part} {stock_badge(total_stock)}[{total_stock}]" + (f" · ${price_val:.2f}" if SHOW_COUNTRY_PRICE else "")
@@ -1845,7 +1987,7 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, "✅ User Deposit Note updated!\n" + get_panel_deposit_control_text(), parse_mode="HTML", reply_markup=get_panel_deposit_control_keyboard())
         return
 
-    # Others folder Add & Edit states
+    # Others folder Add & Edit states (including Gmail -> Old Gmail / New Gmail)
     if state == "waiting_oth_add_name" and is_admin(user_id):
         name = text.strip()
         if not name:
@@ -1879,28 +2021,45 @@ def handle_all_messages(message):
         with state_lock:
             draft = temp_admin_data.pop(f"oth_add_{user_id}", {})
             cat_key = draft.get("cat", "vpn")
+            sub_key = draft.get("sub")
             item_key = f"{cat_key[:1]}_{uuid.uuid4().hex[:6]}"
-            OTHERS_CATEGORIES.setdefault(cat_key, {"title_en": cat_key, "items": {}}).setdefault("items", {})[item_key] = {
+            entry = {
                 "name": draft.get("name", "Item"),
                 "duration": draft.get("duration", "30 Days"),
                 "price": round(price, 3),
             }
+            cat = OTHERS_CATEGORIES.setdefault(cat_key, {"title_en": cat_key, "items": {}})
+            if sub_key:
+                cat.setdefault("subfolders", {}).setdefault(sub_key, {"title_en": sub_key, "items": {}})["items"][item_key] = entry
+            else:
+                cat.setdefault("items", {})[item_key] = entry
             user_states.pop(user_id, None)
         save_others_shop_settings()
+        label = f"{cat.get('title_en', cat_key)} / {sub_key}" if sub_key else cat.get("title_en", cat_key)
         bot.send_message(
             message.chat.id,
-            f"✅ Added to <b>{OTHERS_CATEGORIES[cat_key]['title_en']}</b>!",
+            f"✅ Added to <b>{label}</b> (synced to Select Region)!",
             parse_mode="HTML",
-            reply_markup=get_admin_others_items_keyboard(cat_key, user_id),
+            reply_markup=get_admin_others_items_keyboard(cat_key, user_id, sub_key=sub_key),
         )
         return
 
     if state.startswith("waiting_oth_edit_") and is_admin(user_id):
         rem = state.replace("waiting_oth_edit_", "")
-        field, pair = rem.split("_", 1)
-        cat_key, item_key = pair.split("__", 1)
+        field, target = rem.split("_", 1)
+        parts = target.split("__")
+        if len(parts) == 3:
+            cat_key, sub_key, item_key = parts
+        else:
+            cat_key, item_key = parts
+            sub_key = None
+
         with state_lock:
-            item = OTHERS_CATEGORIES.get(cat_key, {}).get("items", {}).get(item_key)
+            cat = OTHERS_CATEGORIES.get(cat_key, {})
+            if sub_key:
+                item = (cat.get("subfolders") or {}).get(sub_key, {}).get("items", {}).get(item_key)
+            else:
+                item = cat.get("items", {}).get(item_key)
             if not item:
                 user_states.pop(user_id, None)
                 bot.send_message(message.chat.id, "❌ Item not found.")
@@ -1924,9 +2083,9 @@ def handle_all_messages(message):
         save_others_shop_settings()
         bot.send_message(
             message.chat.id,
-            f"✅ Updated <b>{field}</b>!",
+            f"✅ Updated <b>{field}</b> (synced to Select Region)!",
             parse_mode="HTML",
-            reply_markup=get_admin_others_edit_keyboard(cat_key, item_key, user_id),
+            reply_markup=get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=sub_key),
         )
         return
 
@@ -1951,6 +2110,7 @@ def handle_all_messages(message):
             admin_command(message)
             return
         if is_products:
+            sync_others_to_regions()
             bot.send_message(message.chat.id, t["products"], parse_mode="HTML", reply_markup=get_products_regions_keyboard(user_id))
             return
         if is_balance:
@@ -2467,6 +2627,35 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
             bot.send_message(chat_id, t["product_not_found"])
             return
         price_per_unit = float(c_data.get("price", 1.00))
+        if c_data.get("is_others"):
+            total_price = round(price_per_unit * qty, 3)
+            bal = float(user_balances.get(user_id, 0.0))
+            if bal < total_price:
+                bot.send_message(chat_id, t["insufficient_balance"].format(required=total_price, balance=bal), parse_mode="HTML", reply_markup=get_main_menu_keyboard(user_id))
+                return
+            user_balances[user_id] = round(bal - total_price, 3)
+            order_id = f"OTH-{uuid.uuid4().hex[:8].upper()}"
+            item_label = c_data.get("names", {}).get("en", item_key)
+            user_purchases.setdefault(user_id, []).append({
+                "text": f"Others {item_label} x{qty} ({order_id}) {total_price:.3f} USDT",
+                "qty": qty,
+                "amount": total_price,
+                "timestamp": time.time(),
+            })
+            save_user_data(user_id)
+            bot.send_message(
+                chat_id,
+                f"✅ <b>Order Created</b>\n📦 Item: <b>{item_label}</b>\n🔢 Qty: <b>{qty}</b>\n💵 Paid: <b>{total_price:.3f} USDT</b>\n🧾 Order: <code>{order_id}</code>",
+                parse_mode="HTML",
+                reply_markup=get_main_menu_keyboard(user_id),
+            )
+            for adm_id in get_all_admin_notify_ids():
+                try:
+                    bot.send_message(adm_id, f"📦 <b>Others Order</b> · Buyer <code>{user_id}</code> · <b>{item_label}</b> x{qty} · <b>{total_price:.3f} USDT</b> · <code>{order_id}</code>", parse_mode="HTML")
+                except Exception:
+                    pass
+            return
+
         zip_list = c_data.get("zip_files", [])
         accounts_list = c_data.get("accounts", [])
         total_stock = len(accounts_list) + sum(len(zf.get("extracted_files", [])) for zf in zip_list if isinstance(zf, dict))
@@ -2601,15 +2790,42 @@ def handle_inline_clicks(call):
         send_force_join_prompt(call.message.chat.id, user_id)
         return
 
-    # Others folder callbacks
+    # Others folder callbacks (VPN, Google Voice, Gmail -> Old Gmail / New Gmail)
     if data == "admin_others_folder" and is_admin(user_id):
         bot.answer_callback_query(call.id)
         bot.edit_message_text(
-            "📦 <b>Others Folder</b>\nSelect a category to add or edit items:",
+            "📦 <b>Others Folder</b>\nSelect a category (synced with Select Region):",
             call.message.chat.id,
             call.message.message_id,
             parse_mode="HTML",
             reply_markup=get_admin_others_folder_keyboard(user_id),
+        )
+        return
+
+    if data == "adm_oth_gmail_subs" and is_admin(user_id):
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(
+            "📂 <b>Gmail Folder</b>\nSelect <b>Old Gmail</b> or <b>New Gmail</b>:",
+            call.message.chat.id,
+            call.message.message_id,
+            parse_mode="HTML",
+            reply_markup=get_admin_gmail_subfolders_keyboard(user_id),
+        )
+        return
+
+    if data.startswith("adm_oth_sub_gmail__") and is_admin(user_id):
+        sub_key = data.replace("adm_oth_sub_gmail__", "")
+        sub_obj = OTHERS_CATEGORIES.get("gmail", {}).get("subfolders", {}).get(sub_key)
+        if not sub_obj:
+            bot.answer_callback_query(call.id, "Not found", show_alert=True)
+            return
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(
+            f"📁 <b>Gmail / {sub_obj.get('title_en', sub_key)}</b> — Items:",
+            call.message.chat.id,
+            call.message.message_id,
+            parse_mode="HTML",
+            reply_markup=get_admin_others_items_keyboard("gmail", user_id, sub_key=sub_key),
         )
         return
 
@@ -2630,36 +2846,48 @@ def handle_inline_clicks(call):
         return
 
     if data.startswith("adm_oth_add_") and is_admin(user_id):
-        cat_key = data.replace("adm_oth_add_", "")
+        rem = data.replace("adm_oth_add_", "")
+        if "__" in rem:
+            cat_key, sub_key = rem.split("__", 1)
+        else:
+            cat_key, sub_key = rem, None
         with state_lock:
-            temp_admin_data[f"oth_add_{user_id}"] = {"cat": cat_key}
+            temp_admin_data[f"oth_add_{user_id}"] = {"cat": cat_key, "sub": sub_key}
             user_states[user_id] = "waiting_oth_add_name"
         bot.answer_callback_query(call.id)
         bot.send_message(call.message.chat.id, "🏷️ Send item Name (e.g., Surfshark, GV USA, Aged Gmail):")
         return
 
     if data.startswith("adm_oth_edit_menu_") and is_admin(user_id):
-        cat_key, item_key = data.replace("adm_oth_edit_menu_", "").split("__", 1)
-        item = OTHERS_CATEGORIES.get(cat_key, {}).get("items", {}).get(item_key)
+        rem = data.replace("adm_oth_edit_menu_", "")
+        parts = rem.split("__")
+        if len(parts) == 3:
+            cat_key, sub_key, item_key = parts
+            item = OTHERS_CATEGORIES.get("gmail", {}).get("subfolders", {}).get(sub_key, {}).get("items", {}).get(item_key)
+            title = f"Gmail / {sub_key}"
+        else:
+            cat_key, item_key = parts
+            sub_key = None
+            item = OTHERS_CATEGORIES.get(cat_key, {}).get("items", {}).get(item_key)
+            title = OTHERS_CATEGORIES.get(cat_key, {}).get("title_en", cat_key)
         if not item:
             bot.answer_callback_query(call.id, "Item not found", show_alert=True)
             return
         txt = (
-            f"✏️ <b>Edit {OTHERS_CATEGORIES[cat_key]['title_en']} Item</b>\n"
+            f"✏️ <b>Edit {title} Item</b>\n"
             f"🏷️ Name: <b>{item.get('name')}</b>\n"
             f"⏳ Duration: <b>{item.get('duration')}</b>\n"
             f"💵 Price: <b>${float(item.get('price', 0.0)):.2f}</b>"
         )
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_others_edit_keyboard(cat_key, item_key, user_id))
+        bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=sub_key))
         return
 
     if data.startswith("adm_oth_ef_") and is_admin(user_id):
         rem = data.replace("adm_oth_ef_", "")
-        field, pair = rem.split("_", 1)
-        cat_key, item_key = pair.split("__", 1)
+        field, target = rem.split("_", 1)
         with state_lock:
-            user_states[user_id] = f"waiting_oth_edit_{field}_{cat_key}__{item_key}"
+            user_states[user_id] = f"waiting_oth_edit_{field}_{target}"
         prompts = {
             "name": "🏷️ Send new Name:",
             "duration": "⏳ Send new Duration / Validity (e.g., 30 Days, 1 Year):",
@@ -2670,9 +2898,17 @@ def handle_inline_clicks(call):
         return
 
     if data.startswith("adm_oth_del_") and is_admin(user_id):
-        cat_key, item_key = data.replace("adm_oth_del_", "").split("__", 1)
-        with state_lock:
-            OTHERS_CATEGORIES.get(cat_key, {}).get("items", {}).pop(item_key, None)
+        rem = data.replace("adm_oth_del_", "")
+        parts = rem.split("__")
+        if len(parts) == 3:
+            cat_key, sub_key, item_key = parts
+            with state_lock:
+                OTHERS_CATEGORIES.get("gmail", {}).get("subfolders", {}).get(sub_key, {}).get("items", {}).pop(item_key, None)
+        else:
+            cat_key, item_key = parts
+            sub_key = None
+            with state_lock:
+                OTHERS_CATEGORIES.get(cat_key, {}).get("items", {}).pop(item_key, None)
         save_others_shop_settings()
         bot.answer_callback_query(call.id, "Deleted!", show_alert=True)
         bot.edit_message_text(
@@ -2680,7 +2916,7 @@ def handle_inline_clicks(call):
             call.message.chat.id,
             call.message.message_id,
             parse_mode="HTML",
-            reply_markup=get_admin_others_items_keyboard(cat_key, user_id),
+            reply_markup=get_admin_others_items_keyboard(cat_key, user_id, sub_key=sub_key),
         )
         return
 
@@ -2872,6 +3108,7 @@ def handle_inline_clicks(call):
     if data == "admin_resync_regions" and is_admin(user_id):
         with state_lock:
             reorganize_inventory_by_region(product_inventory)
+            sync_others_to_regions()
         save_inventory()
         bot.answer_callback_query(call.id, "⚡ Auto-sorted!", show_alert=True)
         bot.edit_message_text("📁🌈 <b>Region Settings</b>\n✅ Sorted!", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_region_folder_keyboard(user_id))
@@ -3062,10 +3299,10 @@ def handle_inline_clicks(call):
         c_data = get_region_items(region_key).get(country, {})
         price = float(c_data.get("price", 1.0))
         code = c_data.get("code", "")
-        flag = get_country_flag(country, code)
+        flag = "📦" if c_data.get("is_others") else get_country_flag(country, code)
         raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
         name = format_country_display_name(country, raw_name, lang_code)
-        stock = len(c_data.get("accounts", [])) + sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict))
+        stock = 1 if c_data.get("is_others") else (len(c_data.get("accounts", [])) + sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict)))
         markup = types.InlineKeyboardMarkup(row_width=1).add(
             types.InlineKeyboardButton(t["select_qty_btn"], callback_data=f"buy_country_{region_key}__{country}"),
             types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
@@ -3077,7 +3314,7 @@ def handle_inline_clicks(call):
     if data.startswith("buy_country_"):
         region_key, country = data.replace("buy_country_", "").split("__", 1)
         c_data = get_region_items(region_key).get(country, {})
-        flag = get_country_flag(country, c_data.get("code", ""))
+        flag = "📦" if c_data.get("is_others") else get_country_flag(country, c_data.get("code", ""))
         raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
         name = format_country_display_name(country, raw_name, lang_code)
         bot.answer_callback_query(call.id)
@@ -3311,6 +3548,7 @@ def handle_inline_clicks(call):
         return
 
     if data == "back_to_products_menu":
+        sync_others_to_regions()
         bot.answer_callback_query(call.id)
         bot.edit_message_text(t["products"], call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_products_regions_keyboard(user_id))
         return
