@@ -193,6 +193,36 @@ REGION_COLOR_BADGES = {
     "reg_gmail": "🟤",
 }
 
+# Styled Unicode font & colored badge helpers (never mutates callbacks, keys, or secrets)
+_FANCY_MAP = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    "𝗔𝗕𝗖𝗗𝗘𝗙𝗚𝗛𝗜𝗝𝗞𝗟𝗠𝗡𝗢𝗣𝗤𝗥𝗦𝗧𝗨𝗩𝗪𝗫𝗬𝗭𝗮𝗯𝗰𝗱𝗲𝗳𝗴𝗵𝗶𝗷𝗸𝗹𝗺𝗻𝗼𝗽𝗾𝗿𝘀𝘁𝘂𝘃𝘄𝘅𝘆𝘇",
+)
+_BTN_COLOR_CYCLE = ("🟦", "🟩", "🟥")
+
+
+def fancy_text(text: str) -> str:
+    if not text:
+        return ""
+    return str(text).translate(_FANCY_MAP)
+
+
+def colored_btn(label: str, index: int = 0) -> str:
+    badge = _BTN_COLOR_CYCLE[index % len(_BTN_COLOR_CYCLE)]
+    clean = str(label).strip()
+    if clean.startswith(("🟦", "🟩", "🟥")):
+        return clean
+    return f"{badge} {fancy_text(clean)}"
+
+
+def menu_label_variants(key: str, index: int) -> set:
+    variants = set()
+    for lang_code in ("en", "zh"):
+        raw = LANG[lang_code][key]
+        variants.add(raw)
+        variants.add(colored_btn(raw, index))
+    return variants
+
 
 def is_dev(user_id):
     return int(user_id) in DEV_IDS
@@ -265,11 +295,11 @@ def get_panel_deposit_control_keyboard():
     d_btn = "🔴 Disable User Deposit" if USER_DEPOSIT_ENABLED else "🟢 Enable User Deposit"
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton(p_btn, callback_data="dev_toggle_admin_panel"),
-        types.InlineKeyboardButton("✏️ Edit Admin Panel Note", callback_data="dev_edit_panel_note"),
-        types.InlineKeyboardButton(d_btn, callback_data="dev_toggle_user_deposit"),
-        types.InlineKeyboardButton("✏️ Edit User Deposit Note", callback_data="dev_edit_deposit_note"),
-        types.InlineKeyboardButton("< Back", callback_data="admin_back"),
+        types.InlineKeyboardButton(colored_btn(p_btn, 0), callback_data="dev_toggle_admin_panel"),
+        types.InlineKeyboardButton(colored_btn("✏️ Edit Admin Panel Note", 1), callback_data="dev_edit_panel_note"),
+        types.InlineKeyboardButton(colored_btn(d_btn, 2), callback_data="dev_toggle_user_deposit"),
+        types.InlineKeyboardButton(colored_btn("✏️ Edit User Deposit Note", 0), callback_data="dev_edit_deposit_note"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text('Back')}", callback_data="admin_back"),
     )
     return markup
 
@@ -550,13 +580,13 @@ COUNTRY_TO_REGION = {
     "ireland": "reg_europe", "italy": "reg_europe", "latvia": "reg_europe",
     "liechtenstein": "reg_europe", "lithuania": "reg_europe", "luxembourg": "reg_europe",
     "malta": "reg_europe", "moldova": "reg_europe", "monaco": "reg_europe",
-    "montenegro": "reg_europe", "netherlands": "reg_europe", "north macedonia": "reg_europe",
-    "norway": "reg_europe", "poland": "reg_europe", "portugal": "reg_europe",
-    "romania": "reg_europe", "russia": "reg_europe", "san marino": "reg_europe",
-    "serbia": "reg_europe", "slovakia": "reg_europe", "slovenia": "reg_europe",
-    "spain": "reg_europe", "sweden": "reg_europe", "switzerland": "reg_europe",
-    "ukraine": "reg_europe", "uk": "reg_europe", "united kingdom": "reg_europe",
-    "vatican city": "reg_europe",
+    "montenegro": "reg_europe", "morocco": "reg_africa", "mozambique": "reg_africa",
+    "netherlands": "reg_europe", "north macedonia": "reg_europe", "norway": "reg_europe",
+    "poland": "reg_europe", "portugal": "reg_europe", "romania": "reg_europe",
+    "russia": "reg_europe", "san marino": "reg_europe", "serbia": "reg_europe",
+    "slovakia": "reg_europe", "slovenia": "reg_europe", "spain": "reg_europe",
+    "sweden": "reg_europe", "switzerland": "reg_europe", "ukraine": "reg_europe",
+    "uk": "reg_europe", "united kingdom": "reg_europe", "vatican city": "reg_europe",
     "algeria": "reg_africa", "angola": "reg_africa", "benin": "reg_africa",
     "botswana": "reg_africa", "burkina faso": "reg_africa", "burundi": "reg_africa",
     "cameroon": "reg_africa", "cape verde": "reg_africa", "central african republic": "reg_africa",
@@ -564,11 +594,10 @@ COUNTRY_TO_REGION = {
     "djibouti": "reg_africa", "egypt": "reg_africa", "equatorial guinea": "reg_africa",
     "eritrea": "reg_africa", "eswatini": "reg_africa", "ethiopia": "reg_africa",
     "gabon": "reg_africa", "gambia": "reg_africa", "ghana": "reg_africa",
-    "greece_skip": "reg_europe", "guinea": "reg_africa", "guinea-bissau": "reg_africa",
-    "ivory coast": "reg_africa", "kenya": "reg_africa", "lesotho": "reg_africa",
-    "liberia": "reg_africa", "libya": "reg_africa", "madagascar": "reg_africa",
-    "malawi": "reg_africa", "mali": "reg_africa", "mauritania": "reg_africa",
-    "mauritius": "reg_africa", "morocco": "reg_africa", "mozambique": "reg_africa",
+    "guinea": "reg_africa", "guinea-bissau": "reg_africa", "ivory coast": "reg_africa",
+    "kenya": "reg_africa", "lesotho": "reg_africa", "liberia": "reg_africa",
+    "libya": "reg_africa", "madagascar": "reg_africa", "malawi": "reg_africa",
+    "mali": "reg_africa", "mauritania": "reg_africa", "mauritius": "reg_africa",
     "namibia": "reg_africa", "niger": "reg_africa", "nigeria": "reg_africa",
     "rwanda": "reg_africa", "sao tome and principe": "reg_africa", "senegal": "reg_africa",
     "seychelles": "reg_africa", "sierra leone": "reg_africa", "somalia": "reg_africa",
@@ -584,7 +613,7 @@ COUNTRY_TO_REGION = {
     "guyana": "reg_america", "haiti": "reg_america", "honduras": "reg_america",
     "jamaica": "reg_america", "mexico": "reg_america", "nicaragua": "reg_america",
     "panama": "reg_america", "paraguay": "reg_america", "peru": "reg_america",
-    "puerto rico": "reg_america", "qatar_skip": "reg_asia", "saint kitts and nevis": "reg_america",
+    "puerto rico": "reg_america", "saint kitts and nevis": "reg_america",
     "saint lucia": "reg_america", "saint vincent and the grenadines": "reg_america",
     "suriname": "reg_america", "trinidad and tobago": "reg_america",
     "usa": "reg_america", "united states": "reg_america", "uruguay": "reg_america",
@@ -756,7 +785,7 @@ def get_account_text(user, user_id, lang_code="en"):
 
     if lang_code == "zh":
         return (
-            f"🌈✨ <b>个人中心</b> ✨🌈\n"
+            f"🌈✨ <b>{fancy_text('个人中心')}</b> ✨🌈\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"🆔 TG ID: <code>{user.id}</code>\n"
             f"👤 用户名: <b>{username}</b>\n"
@@ -769,7 +798,7 @@ def get_account_text(user, user_id, lang_code="en"):
         )
 
     return (
-        f"🌈✨ <b>Personal Center</b> ✨🌈\n"
+        f"🌈✨ <b>{fancy_text('Personal Center')}</b> ✨🌈\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🆔 TG ID: <code>{user.id}</code>\n"
         f"👤 Username: <b>{username}</b>\n"
@@ -1297,13 +1326,13 @@ def format_premium_showcase_text(lang_code="en"):
         m = int(plan.get("months", 3))
         pr = float(plan.get("price", 0.0))
         m_txt = f"{m} 个月" if lang_code == "zh" else f"{m} months"
-        lines.append(f"🔥 {m_txt} · {pr:.3f} USDT")
+        lines.append(f"🔥 {fancy_text(m_txt)} · {pr:.3f} USDT")
     footer = (
         "请选择接收对象，订单由团队人工处理。"
         if lang_code == "zh"
         else "Choose a recipient. Orders are fulfilled manually by our team."
     )
-    return "💎 <b>Telegram Premium</b>\n\n" + "\n".join(lines) + f"\n\n{footer}"
+    return f"💎 <b>{fancy_text('Telegram Premium')}</b>\n\n" + "\n".join(lines) + f"\n\n{footer}"
 
 
 def format_stars_showcase_text(lang_code="en", recipient_label=None):
@@ -1326,7 +1355,7 @@ def format_stars_showcase_text(lang_code="en", recipient_label=None):
         else "Choose a recipient. Orders are fulfilled manually by our team."
     )
     return (
-        f"🌟 <b>Telegram Stars</b>\n"
+        f"🌟 <b>{fancy_text('Telegram Stars')}</b>\n"
         f"{unit_price:.3f} USDT / Star\n\n"
         + "\n".join(lines)
         + f"{rec_line}\n\n{footer}"
@@ -1484,9 +1513,9 @@ def get_force_join_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=1)
     if join_url:
         join_txt = "📢 加入频道" if lang_code == "zh" else "📢 Join Channel"
-        markup.add(types.InlineKeyboardButton(join_txt, url=join_url))
+        markup.add(types.InlineKeyboardButton(colored_btn(join_txt, 0), url=join_url))
     check_txt = "✅ 已加入（验证）" if lang_code == "zh" else "✅ Joined — Verify"
-    markup.add(types.InlineKeyboardButton(check_txt, callback_data="verify_channel_join"))
+    markup.add(types.InlineKeyboardButton(colored_btn(check_txt, 1), callback_data="verify_channel_join"))
     return markup
 
 
@@ -1515,7 +1544,7 @@ def send_welcome_to(chat_id, tg_user):
     lang_code = get_lang(user_id)
     user_name = tg_user.first_name or ("用户" if lang_code == "zh" else "User")
     welcome_text = LANG[lang_code]["welcome"].format(
-        user_name=user_name,
+        user_name=fancy_text(user_name),
         contact_block=format_support_channel_block(lang_code),
     )
     bot.send_message(
@@ -1531,8 +1560,8 @@ def get_stars_premium_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton(t["buy_premium_btn"], callback_data="sp_premium_showcase"),
-        types.InlineKeyboardButton(t["buy_stars_btn"], callback_data="sp_stars_menu"),
+        types.InlineKeyboardButton(colored_btn(t["buy_premium_btn"], 0), callback_data="sp_premium_showcase"),
+        types.InlineKeyboardButton(colored_btn(t["buy_stars_btn"], 1), callback_data="sp_stars_menu"),
     )
     return markup
 
@@ -1540,45 +1569,45 @@ def get_stars_premium_keyboard(user_id):
 def get_premium_recipient_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("💎 For myself", callback_data="prem_rec_self"),
-        types.InlineKeyboardButton("🎁 For others", callback_data="prem_rec_other"),
+        types.InlineKeyboardButton(colored_btn("💎 For myself", 0), callback_data="prem_rec_self"),
+        types.InlineKeyboardButton(colored_btn("🎁 For others", 1), callback_data="prem_rec_other"),
     )
-    markup.add(types.InlineKeyboardButton("⛔ Close", callback_data="sp_close"))
+    markup.add(types.InlineKeyboardButton(colored_btn("⛔ Close", 2), callback_data="sp_close"))
     return markup
 
 
 def get_stars_recipient_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("💎 For myself", callback_data="stars_rec_self"),
-        types.InlineKeyboardButton("🎁 For others", callback_data="stars_rec_other"),
+        types.InlineKeyboardButton(colored_btn("💎 For myself", 0), callback_data="stars_rec_self"),
+        types.InlineKeyboardButton(colored_btn("🎁 For others", 1), callback_data="stars_rec_other"),
     )
-    markup.add(types.InlineKeyboardButton("⛔ Close", callback_data="sp_close"))
+    markup.add(types.InlineKeyboardButton(colored_btn("⛔ Close", 2), callback_data="sp_close"))
     return markup
 
 
 def get_premium_plan_select_keyboard(recipient_label, user_id):
     lang_code = get_lang(user_id)
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for key in ["p1", "p2", "p3"]:
+    for idx, key in enumerate(["p1", "p2", "p3"]):
         plan = PREMIUM_PLANS.get(key, {})
         m = int(plan.get("months", 3))
         pr = float(plan.get("price", 0.0))
         label = f"{m} 个月" if lang_code == "zh" else f"{m} months"
-        markup.add(types.InlineKeyboardButton(f"🔥 {label} · {pr:.3f} USDT", callback_data=f"prem_buy_{key}"))
-    markup.add(types.InlineKeyboardButton(LANG[lang_code]["back"], callback_data="sp_premium_showcase"))
+        markup.add(types.InlineKeyboardButton(colored_btn(f"🔥 {label} · {pr:.3f} USDT", idx), callback_data=f"prem_buy_{key}"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(LANG[lang_code]['back'])}", callback_data="sp_premium_showcase"))
     return markup
 
 
 def get_stars_packages_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for key in sorted(STARS_PLANS.keys(), key=lambda k: int(STARS_PLANS[k].get("stars", 0))):
+    for idx, key in enumerate(sorted(STARS_PLANS.keys(), key=lambda k: int(STARS_PLANS[k].get("stars", 0)))):
         plan = STARS_PLANS.get(key, {})
         st = int(plan.get("stars", 100))
         pr = float(plan.get("price", 0.0))
-        markup.add(types.InlineKeyboardButton(f"🌟 {st} · {pr:.3f} USDT", callback_data=f"sp_buy_stars_{key}"))
-    markup.add(types.InlineKeyboardButton(t["back"], callback_data="sp_stars_menu"))
+        markup.add(types.InlineKeyboardButton(colored_btn(f"🌟 {st} · {pr:.3f} USDT", idx), callback_data=f"sp_buy_stars_{key}"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="sp_stars_menu"))
     return markup
 
 
@@ -1626,56 +1655,56 @@ def get_admin_tg_premium_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("💎 Buy Premium (Months & Price Edit)", callback_data="admin_tg_prem_menu"),
-        types.InlineKeyboardButton("🎬 Upload Premium GIF/Photo", callback_data="admin_upload_prem_media"),
-        types.InlineKeyboardButton("🗑️ Clear Premium Media", callback_data="admin_clear_prem_media"),
-        types.InlineKeyboardButton("🌟 Buy Stars (Star & Price Edit)", callback_data="admin_tg_stars_menu"),
-        types.InlineKeyboardButton("🎬 Upload Stars GIF/Photo", callback_data="admin_upload_stars_media"),
-        types.InlineKeyboardButton("🗑️ Clear Stars Media", callback_data="admin_clear_stars_media"),
-        types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
+        types.InlineKeyboardButton(colored_btn("💎 Buy Premium (Months & Price Edit)", 0), callback_data="admin_tg_prem_menu"),
+        types.InlineKeyboardButton(colored_btn("🎬 Upload Premium GIF/Photo", 1), callback_data="admin_upload_prem_media"),
+        types.InlineKeyboardButton(colored_btn("🗑️ Clear Premium Media", 2), callback_data="admin_clear_prem_media"),
+        types.InlineKeyboardButton(colored_btn("🌟 Buy Stars (Star & Price Edit)", 0), callback_data="admin_tg_stars_menu"),
+        types.InlineKeyboardButton(colored_btn("🎬 Upload Stars GIF/Photo", 1), callback_data="admin_upload_stars_media"),
+        types.InlineKeyboardButton(colored_btn("🗑️ Clear Stars Media", 2), callback_data="admin_clear_stars_media"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_back"),
     )
     return markup
 
 
 def get_admin_tg_prem_plans_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for key in ["p1", "p2", "p3"]:
+    for idx, key in enumerate(["p1", "p2", "p3"]):
         plan = PREMIUM_PLANS.get(key, {})
         m = int(plan.get("months", 3))
         pr = float(plan.get("price", 0.0))
         markup.add(
-            types.InlineKeyboardButton(f"✏️ Edit Months ({m}m)", callback_data=f"adm_edit_pm_{key}"),
-            types.InlineKeyboardButton(f"💵 Edit Price (${pr:.2f})", callback_data=f"adm_edit_pp_{key}"),
+            types.InlineKeyboardButton(colored_btn(f"✏️ Edit Months ({m}m)", idx), callback_data=f"adm_edit_pm_{key}"),
+            types.InlineKeyboardButton(colored_btn(f"💵 Edit Price (${pr:.2f})", idx + 1), callback_data=f"adm_edit_pp_{key}"),
         )
-    markup.add(types.InlineKeyboardButton("◀️ Back", callback_data="admin_tg_premium"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Back')}", callback_data="admin_tg_premium"))
     return markup
 
 
 def get_admin_tg_stars_plans_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for key in sorted(STARS_PLANS.keys(), key=lambda k: int(STARS_PLANS[k].get("stars", 0))):
+    for idx, key in enumerate(sorted(STARS_PLANS.keys(), key=lambda k: int(STARS_PLANS[k].get("stars", 0)))):
         plan = STARS_PLANS.get(key, {})
         st = int(plan.get("stars", 100))
         pr = float(plan.get("price", 0.0))
         markup.add(
-            types.InlineKeyboardButton(f"✏️ Edit Stars ({st})", callback_data=f"adm_edit_ss_{key}"),
-            types.InlineKeyboardButton(f"💵 Edit Star Price (${pr:.3f})", callback_data=f"adm_edit_sp_{key}"),
+            types.InlineKeyboardButton(colored_btn(f"✏️ Edit Stars ({st})", idx), callback_data=f"adm_edit_ss_{key}"),
+            types.InlineKeyboardButton(colored_btn(f"💵 Edit Star Price (${pr:.3f})", idx + 1), callback_data=f"adm_edit_sp_{key}"),
         )
-    markup.add(types.InlineKeyboardButton("◀️ Back", callback_data="admin_tg_premium"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Back')}", callback_data="admin_tg_premium"))
     return markup
 
 
 def get_admin_others_folder_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for cat_key, cat_data in OTHERS_CATEGORIES.items():
+    for idx, (cat_key, cat_data) in enumerate(OTHERS_CATEGORIES.items()):
         if cat_key == "gmail" and isinstance(cat_data.get("subfolders"), dict):
             total_gm = sum(len(s.get("items", {})) for s in cat_data["subfolders"].values() if isinstance(s, dict))
-            markup.add(types.InlineKeyboardButton(f"📂 Gmail ({total_gm})", callback_data="adm_oth_gmail_subs"))
+            markup.add(types.InlineKeyboardButton(colored_btn(f"📂 Gmail ({total_gm})", idx), callback_data="adm_oth_gmail_subs"))
         else:
             count = len(cat_data.get("items", {}))
-            markup.add(types.InlineKeyboardButton(f"📂 {cat_data['title_en']} ({count})", callback_data=f"adm_oth_cat_{cat_key}"))
-    markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
+            markup.add(types.InlineKeyboardButton(colored_btn(f"📂 {cat_data['title_en']} ({count})", idx), callback_data=f"adm_oth_cat_{cat_key}"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_back"))
     return markup
 
 
@@ -1683,10 +1712,10 @@ def get_admin_gmail_subfolders_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     subs = OTHERS_CATEGORIES.get("gmail", {}).get("subfolders", {})
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for sub_key, sub_data in subs.items():
+    for idx, (sub_key, sub_data) in enumerate(subs.items()):
         count = len(sub_data.get("items", {}))
-        markup.add(types.InlineKeyboardButton(f"📁 {sub_data.get('title_en', sub_key)} ({count})", callback_data=f"adm_oth_sub_gmail__{sub_key}"))
-    markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_others_folder"))
+        markup.add(types.InlineKeyboardButton(colored_btn(f"📁 {sub_data.get('title_en', sub_key)} ({count})", idx), callback_data=f"adm_oth_sub_gmail__{sub_key}"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_others_folder"))
     return markup
 
 
@@ -1706,16 +1735,16 @@ def get_admin_others_items_keyboard(cat_key, user_id, sub_key=None):
         back_cb = "admin_others_folder"
 
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for item_key, item in items.items():
+    for idx, (item_key, item) in enumerate(items.items()):
         name = item.get("name", item_key)
         stk = get_others_item_stock(item)
         price = float(item.get("price", 0.0))
         dur_tag = f" | {item.get('duration')}" if cat_key == "vpn" and item.get("duration") else ""
         cb_target = f"{cat_key}__{sub_key}__{item_key}" if sub_key else f"{cat_key}__{item_key}"
-        markup.add(types.InlineKeyboardButton(f"✏️ {name}{dur_tag} | Stock: {stk} | ${price:.2f}", callback_data=f"adm_oth_edit_menu_{cb_target}"))
+        markup.add(types.InlineKeyboardButton(colored_btn(f"✏️ {name}{dur_tag} | Stock: {stk} | ${price:.2f}", idx), callback_data=f"adm_oth_edit_menu_{cb_target}"))
     markup.add(
-        types.InlineKeyboardButton(f"➕ Add {title}", callback_data=add_cb),
-        types.InlineKeyboardButton(t["back"], callback_data=back_cb),
+        types.InlineKeyboardButton(colored_btn(f"➕ Add {title}", 1), callback_data=add_cb),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data=back_cb),
     )
     return markup
 
@@ -1729,16 +1758,16 @@ def get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=None):
 
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton(f"🏷️ Edit Name ({item.get('name', '')})", callback_data=f"adm_oth_ef_name_{target}"),
+        types.InlineKeyboardButton(colored_btn(f"🏷️ Edit Name ({item.get('name', '')})", 0), callback_data=f"adm_oth_ef_name_{target}"),
     )
     if cat_key == "vpn":
         dur_val = item.get("duration") or "Not set"
-        markup.add(types.InlineKeyboardButton(f"⏳ Edit Duration ({dur_val})", callback_data=f"adm_oth_ef_duration_{target}"))
+        markup.add(types.InlineKeyboardButton(colored_btn(f"⏳ Edit Duration ({dur_val})", 1), callback_data=f"adm_oth_ef_duration_{target}"))
     markup.add(
-        types.InlineKeyboardButton(f"💵 Edit Price (${float(item.get('price', 0.0)):.2f})", callback_data=f"adm_oth_ef_price_{target}"),
-        types.InlineKeyboardButton(f"📤 Upload .txt Stock ({stk})", callback_data=f"adm_oth_upload_txt_{target}"),
-        types.InlineKeyboardButton("🗑️ Delete Item", callback_data=f"adm_oth_del_{target}"),
-        types.InlineKeyboardButton(t["back"], callback_data=back_cb),
+        types.InlineKeyboardButton(colored_btn(f"💵 Edit Price (${float(item.get('price', 0.0)):.2f})", 2), callback_data=f"adm_oth_ef_price_{target}"),
+        types.InlineKeyboardButton(colored_btn(f"📤 Upload .txt Stock ({stk})", 0), callback_data=f"adm_oth_upload_txt_{target}"),
+        types.InlineKeyboardButton(colored_btn("🗑️ Delete Item", 2), callback_data=f"adm_oth_del_{target}"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data=back_cb),
     )
     return markup
 
@@ -1746,11 +1775,21 @@ def get_admin_others_edit_keyboard(cat_key, item_key, user_id, sub_key=None):
 def get_main_menu_keyboard(user_id):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
-    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=3)
-    markup.add(types.KeyboardButton(t["menu_products"]), types.KeyboardButton(t["menu_account"]), types.KeyboardButton(t["menu_lang"]))
-    markup.add(types.KeyboardButton(t["menu_balance"]), types.KeyboardButton(t["menu_support"]), types.KeyboardButton(t["menu_stars"]))
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    markup.add(
+        types.KeyboardButton(colored_btn(t["menu_products"], 0)),
+        types.KeyboardButton(colored_btn(t["menu_balance"], 1)),
+    )
+    markup.add(
+        types.KeyboardButton(colored_btn(t["menu_support"], 2)),
+        types.KeyboardButton(colored_btn(t["menu_account"], 0)),
+    )
+    markup.add(
+        types.KeyboardButton(colored_btn(t["menu_lang"], 1)),
+        types.KeyboardButton(colored_btn(t["menu_stars"], 2)),
+    )
     if is_admin(user_id):
-        markup.add(types.KeyboardButton(t["menu_admin"]))
+        markup.add(types.KeyboardButton(colored_btn(t["menu_admin"], 0)))
     return markup
 
 
@@ -1758,18 +1797,19 @@ def get_products_regions_keyboard(user_id):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for r_key, r_data in get_regions_dict(create_if_missing=False).items():
+    for idx, (r_key, r_data) in enumerate(get_regions_dict(create_if_missing=False).items()):
         if not isinstance(r_data, dict):
             continue
-        label = get_region_display_text(r_key, r_data, lang_code)
+        label = fancy_text(get_region_display_text(r_key, r_data, lang_code))
         total_stock, price_label = get_region_stock_and_price(r_key, r_data)
         parts = [label]
         if SHOW_REGION_STOCK:
             parts.append(f"{stock_badge(total_stock)} [{total_stock}]")
         if SHOW_REGION_PRICE:
             parts.append(f"💎 {price_label}")
-        markup.add(types.InlineKeyboardButton(" · ".join(parts), callback_data=f"select_region_{r_key}"))
-    markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
+        badge = _BTN_COLOR_CYCLE[idx % len(_BTN_COLOR_CYCLE)]
+        markup.add(types.InlineKeyboardButton(f"{badge} " + " · ".join(parts), callback_data=f"select_region_{r_key}"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['main_menu'])}", callback_data="go_main_menu"))
     return markup
 
 
@@ -1777,12 +1817,12 @@ def get_region_countries_keyboard(region_key, user_id):
     lang_code = get_lang(user_id)
     t = LANG[lang_code]
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for country, data in get_region_items(region_key, create_if_missing=False).items():
+    for idx, (country, data) in enumerate(get_region_items(region_key, create_if_missing=False).items()):
         if not isinstance(data, dict):
             continue
         c_code = data.get("code", "")
         raw_name = data.get("names", {}).get(lang_code, country) if isinstance(data.get("names"), dict) else country
-        clean_name = format_country_display_name(country, raw_name, lang_code)
+        clean_name = fancy_text(format_country_display_name(country, raw_name, lang_code))
         flag = "📦" if data.get("is_others") else get_country_flag(country, c_code)
         if data.get("is_others"):
             total_stock = len(data.get("stock_entries", []))
@@ -1793,11 +1833,13 @@ def get_region_countries_keyboard(region_key, user_id):
             total_stock = acc_count + zip_stock_count
             code_part = f" ({c_code})" if c_code else ""
         price_val = float(data.get("price", 0.0))
-        dur_part = f" · ⏳ {data['duration']}" if data.get("is_others") and data.get("others_cat") == "vpn" and data.get("duration") else ""
-        btn_text = f"{flag} {clean_name}{code_part}{dur_part} {stock_badge(total_stock)}[{total_stock}]" + (f" · ${price_val:.2f}" if SHOW_COUNTRY_PRICE else "")
+        dur_part = f" · ⏳ {fancy_text(data['duration'])}" if data.get("is_others") and data.get("others_cat") == "vpn" and data.get("duration") else ""
+        row_badge = _BTN_COLOR_CYCLE[idx % len(_BTN_COLOR_CYCLE)]
+        price_part = f" • ${price_val:.2f} | 📦 {total_stock}" if SHOW_COUNTRY_PRICE else f" | 📦 {total_stock}"
+        btn_text = f"{row_badge} {flag} {clean_name}{code_part}{dur_part}{price_part}"
         markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"select_country_{region_key}__{country}"))
-    markup.add(types.InlineKeyboardButton(t["back"], callback_data="back_to_products_menu"))
-    markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="back_to_products_menu"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['main_menu'])}", callback_data="go_main_menu"))
     return markup
 
 
@@ -1806,8 +1848,11 @@ def get_select_amount_keyboard(user_id):
     markup = types.InlineKeyboardMarkup(row_width=3)
     min_any = get_min_deposit_any()
     presets = [amt for amt in [2, 5, 10, 20, 50, 100] if amt >= min_any] or [min_any]
-    markup.add(*[types.InlineKeyboardButton(f"💎 {amt:g}", callback_data=f"amt_{amt:g}") for amt in presets])
-    markup.add(types.InlineKeyboardButton(t["other_amt"], callback_data="amt_other"), types.InlineKeyboardButton(t["cancel"], callback_data="dep_cancel"))
+    markup.add(*[types.InlineKeyboardButton(colored_btn(f"💎 {amt:g}", i), callback_data=f"amt_{amt:g}") for i, amt in enumerate(presets)])
+    markup.add(
+        types.InlineKeyboardButton(colored_btn(t["other_amt"], 0), callback_data="amt_other"),
+        types.InlineKeyboardButton(colored_btn(t["cancel"], 2), callback_data="dep_cancel"),
+    )
     return markup
 
 
@@ -1815,9 +1860,9 @@ def get_payment_methods_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton(t["pay_trc20"].format(min_limit=MIN_DEPOSIT_TRC20), callback_data="order_usdt_trc20"),
-        types.InlineKeyboardButton(t["pay_bep20"].format(min_limit=MIN_DEPOSIT_BEP20), callback_data="order_usdt_bep20"),
-        types.InlineKeyboardButton(t["cancel"], callback_data="dep_cancel"),
+        types.InlineKeyboardButton(colored_btn(t["pay_trc20"].format(min_limit=MIN_DEPOSIT_TRC20), 1), callback_data="order_usdt_trc20"),
+        types.InlineKeyboardButton(colored_btn(t["pay_bep20"].format(min_limit=MIN_DEPOSIT_BEP20), 0), callback_data="order_usdt_bep20"),
+        types.InlineKeyboardButton(colored_btn(t["cancel"], 2), callback_data="dep_cancel"),
     )
     return markup
 
@@ -1825,9 +1870,9 @@ def get_payment_methods_keyboard(user_id):
 def get_order_created_keyboard(net_code, order_id, user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
-    markup.add(types.InlineKeyboardButton(t["send_txid_btn"], callback_data=f"send_order_id_{order_id}"))
-    markup.add(types.InlineKeyboardButton(t["back"], callback_data="dep_confirm"))
-    markup.add(types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"))
+    markup.add(types.InlineKeyboardButton(colored_btn(t["send_txid_btn"], 1), callback_data=f"send_order_id_{order_id}"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="dep_confirm"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['main_menu'])}", callback_data="go_main_menu"))
     return markup
 
 
@@ -1836,13 +1881,13 @@ def get_quantity_keyboard(region_key, item_key, user_id):
     markup = types.InlineKeyboardMarkup(row_width=3)
     token = f"{region_key}__{item_key}"
     markup.add(
-        types.InlineKeyboardButton("🟢 1", callback_data=f"qty_{token}_1"),
-        types.InlineKeyboardButton("🔵 2", callback_data=f"qty_{token}_2"),
-        types.InlineKeyboardButton("🟣 3", callback_data=f"qty_{token}_3"),
-        types.InlineKeyboardButton("🟡 5", callback_data=f"qty_{token}_5"),
-        types.InlineKeyboardButton("🔴 10", callback_data=f"qty_{token}_10"),
-        types.InlineKeyboardButton(t["other_qty"], callback_data=f"qty_other_{token}"),
-        types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
+        types.InlineKeyboardButton(colored_btn("1", 1), callback_data=f"qty_{token}_1"),
+        types.InlineKeyboardButton(colored_btn("2", 0), callback_data=f"qty_{token}_2"),
+        types.InlineKeyboardButton(colored_btn("3", 2), callback_data=f"qty_{token}_3"),
+        types.InlineKeyboardButton(colored_btn("5", 0), callback_data=f"qty_{token}_5"),
+        types.InlineKeyboardButton(colored_btn("10", 2), callback_data=f"qty_{token}_10"),
+        types.InlineKeyboardButton(colored_btn(t["other_qty"], 1), callback_data=f"qty_other_{token}"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data=f"select_region_{region_key}"),
     )
     return markup
 
@@ -1851,19 +1896,19 @@ def get_account_keyboard(user_id):
     lang_code = get_lang(user_id)
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("💳🟢 充值" if lang_code == "zh" else "💳🟢 Recharge", callback_data="btn_deposit_open"),
-        types.InlineKeyboardButton("🧾🔵 我的账单" if lang_code == "zh" else "🧾🔵 My Bills", callback_data="user_my_bills"),
+        types.InlineKeyboardButton(colored_btn("💳 充值" if lang_code == "zh" else "💳 Recharge", 1), callback_data="btn_deposit_open"),
+        types.InlineKeyboardButton(colored_btn("🧾 我的账单" if lang_code == "zh" else "🧾 My Bills", 0), callback_data="user_my_bills"),
     )
-    markup.add(types.InlineKeyboardButton(LANG[lang_code]["main_menu"], callback_data="go_main_menu"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(LANG[lang_code]['main_menu'])}", callback_data="go_main_menu"))
     return markup
 
 
 def get_language_keyboard(user_id):
     t = LANG[get_lang(user_id)]
-    btn_text = "🇨🇳🔴 切换到中文" if get_lang(user_id) == "en" else "🇬🇧🔵 切换为英文"
+    btn_text = "🇨🇳 切换到中文" if get_lang(user_id) == "en" else "🇬🇧 切换为英文"
     return types.InlineKeyboardMarkup(row_width=1).add(
-        types.InlineKeyboardButton(btn_text, callback_data="lang_toggle"),
-        types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"),
+        types.InlineKeyboardButton(colored_btn(btn_text, 2), callback_data="lang_toggle"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['main_menu'])}", callback_data="go_main_menu"),
     )
 
 
@@ -1871,18 +1916,18 @@ def get_admin_panel_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     markup = types.InlineKeyboardMarkup(row_width=1)
     if is_dev(user_id):
-        markup.add(types.InlineKeyboardButton("🔐 Panel & Deposit Control", callback_data="dev_panel_deposit_control"))
+        markup.add(types.InlineKeyboardButton(colored_btn("🔐 Panel & Deposit Control", 0), callback_data="dev_panel_deposit_control"))
     markup.add(
-        types.InlineKeyboardButton("⭐ Telegram Premium & Stars", callback_data="admin_tg_premium"),
-        types.InlineKeyboardButton("📦 Others (VPN / GV / Gmail)", callback_data="admin_others_folder"),
-        types.InlineKeyboardButton("📢🔴 Broadcast Message", callback_data="admin_broadcast_start"),
-        types.InlineKeyboardButton("👥🔵 Management (Users & Balance)", callback_data="admin_management"),
-        types.InlineKeyboardButton("🏦🟢 Address & Limits", callback_data="admin_address_folder"),
-        types.InlineKeyboardButton("📁🟡 Region Folder", callback_data="admin_region_folder"),
-        types.InlineKeyboardButton("🌍🟣 Country Folder", callback_data="admin_country_folder"),
-        types.InlineKeyboardButton("🗂️🟠 Add Zip File Stock", callback_data="admin_add_zip_region_menu"),
-        types.InlineKeyboardButton("🎧🩵 Change Support", callback_data="admin_change_support"),
-        types.InlineKeyboardButton(t["main_menu"], callback_data="go_main_menu"),
+        types.InlineKeyboardButton(colored_btn("⭐ Telegram Premium & Stars", 1), callback_data="admin_tg_premium"),
+        types.InlineKeyboardButton(colored_btn("📦 Others (VPN / GV / Gmail)", 2), callback_data="admin_others_folder"),
+        types.InlineKeyboardButton(colored_btn("📢 Broadcast Message", 2), callback_data="admin_broadcast_start"),
+        types.InlineKeyboardButton(colored_btn("👥 Management (Users & Balance)", 0), callback_data="admin_management"),
+        types.InlineKeyboardButton(colored_btn("🏦 Address & Limits", 1), callback_data="admin_address_folder"),
+        types.InlineKeyboardButton(colored_btn("📁 Region Folder", 0), callback_data="admin_region_folder"),
+        types.InlineKeyboardButton(colored_btn("🌍 Country Folder", 1), callback_data="admin_country_folder"),
+        types.InlineKeyboardButton(colored_btn("🗂️ Add Zip File Stock", 2), callback_data="admin_add_zip_region_menu"),
+        types.InlineKeyboardButton(colored_btn("🎧 Change Support", 0), callback_data="admin_change_support"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['main_menu'])}", callback_data="go_main_menu"),
     )
     return markup
 
@@ -1890,35 +1935,35 @@ def get_admin_panel_keyboard(user_id):
 def get_admin_region_folder_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     return types.InlineKeyboardMarkup(row_width=1).add(
-        types.InlineKeyboardButton("➕🟢 Add New Region [Exact Text]", callback_data="admin_add_region"),
-        types.InlineKeyboardButton("✏️🟡 Edit / Delete Region", callback_data="admin_edit_regions_menu"),
-        types.InlineKeyboardButton("⚡🔵 Auto-Sort Countries by Region", callback_data="admin_resync_regions"),
-        types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
+        types.InlineKeyboardButton(colored_btn("➕ Add New Region [Exact Text]", 1), callback_data="admin_add_region"),
+        types.InlineKeyboardButton(colored_btn("✏️ Edit / Delete Region", 0), callback_data="admin_edit_regions_menu"),
+        types.InlineKeyboardButton(colored_btn("⚡ Auto-Sort Countries by Region", 2), callback_data="admin_resync_regions"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_back"),
     )
 
 
 def get_admin_country_folder_keyboard(user_id):
     t = LANG[get_lang(user_id)]
     return types.InlineKeyboardMarkup(row_width=1).add(
-        types.InlineKeyboardButton("➕🟢 Add Country (Auto Region)", callback_data="admin_add_country_region_menu"),
-        types.InlineKeyboardButton("✏️🟡 Edit / Delete Countries", callback_data="admin_edit_countries_region_menu"),
-        types.InlineKeyboardButton(t["back"], callback_data="admin_back"),
+        types.InlineKeyboardButton(colored_btn("➕ Add Country (Auto Region)", 1), callback_data="admin_add_country_region_menu"),
+        types.InlineKeyboardButton(colored_btn("✏️ Edit / Delete Countries", 0), callback_data="admin_edit_countries_region_menu"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_back"),
     )
 
 
 def get_admin_address_folder_keyboard():
     return types.InlineKeyboardMarkup(row_width=1).add(
-        types.InlineKeyboardButton("🏦🟢 Change TRC20 Address", callback_data="admin_change_trc20"),
-        types.InlineKeyboardButton("🏦🟡 Change BEP20 Address", callback_data="admin_change_bep20"),
-        types.InlineKeyboardButton("💵🔵 Change TRC20 Min USDT", callback_data="admin_change_trc20_min"),
-        types.InlineKeyboardButton("💵🟣 Change BEP20 Min USDT", callback_data="admin_change_bep20_min"),
-        types.InlineKeyboardButton("🛠️ Back to Admin Panel", callback_data="admin_back"),
+        types.InlineKeyboardButton(colored_btn("🏦 Change TRC20 Address", 1), callback_data="admin_change_trc20"),
+        types.InlineKeyboardButton(colored_btn("🏦 Change BEP20 Address", 0), callback_data="admin_change_bep20"),
+        types.InlineKeyboardButton(colored_btn("💵 Change TRC20 Min USDT", 2), callback_data="admin_change_trc20_min"),
+        types.InlineKeyboardButton(colored_btn("💵 Change BEP20 Min USDT", 0), callback_data="admin_change_bep20_min"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text('Back to Admin Panel')}", callback_data="admin_back"),
     )
 
 
 def get_admin_address_folder_text():
     return (
-        "🏦🌈 <b>Address & Limits</b>\n━━━━━━━━━━━━━━━━━━\n"
+        f"🏦🌈 <b>{fancy_text('Address & Limits')}</b>\n━━━━━━━━━━━━━━━━━━\n"
         f"🟢 TRC20: <code>{USDT_TRC20_ADDRESS}</code> · Min <b>${MIN_DEPOSIT_TRC20:.2f}</b>\n"
         f"🟡 BEP20: <code>{USDT_BEP20_ADDRESS}</code> · Min <b>${MIN_DEPOSIT_BEP20:.2f}</b>\n━━━━━━━━━━━━━━━━━━"
     )
@@ -1926,10 +1971,10 @@ def get_admin_address_folder_text():
 
 def get_management_keyboard(user_id):
     return types.InlineKeyboardMarkup(row_width=1).add(
-        types.InlineKeyboardButton(f"👥🔵 All Users ({len(all_users)})", callback_data="mgmt_users_0"),
-        types.InlineKeyboardButton("🔍🟢 Search User by ID", callback_data="mgmt_search_user"),
-        types.InlineKeyboardButton("💎🟡 Top Balance Users", callback_data="mgmt_top_balance"),
-        types.InlineKeyboardButton("🛠️ Back to Admin Panel", callback_data="admin_back"),
+        types.InlineKeyboardButton(colored_btn(f"👥 All Users ({len(all_users)})", 0), callback_data="mgmt_users_0"),
+        types.InlineKeyboardButton(colored_btn("🔍 Search User by ID", 1), callback_data="mgmt_search_user"),
+        types.InlineKeyboardButton(colored_btn("💎 Top Balance Users", 2), callback_data="mgmt_top_balance"),
+        types.InlineKeyboardButton(f"🟦 < {fancy_text('Back to Admin Panel')}", callback_data="admin_back"),
     )
 
 
@@ -1939,36 +1984,36 @@ def get_users_list_keyboard(page=0, per_page=10):
     total = len(users_sorted)
     total_pages = max(1, (total + per_page - 1) // per_page)
     page = max(0, min(page, total_pages - 1))
-    for uid in users_sorted[page * per_page:(page + 1) * per_page]:
+    for idx, uid in enumerate(users_sorted[page * per_page:(page + 1) * per_page]):
         bal = user_balances.get(int(uid), 0.0)
         badge = " 🧑‍💻" if is_dev(uid) else (" 👑" if is_admin(uid) else "")
-        markup.add(types.InlineKeyboardButton(f"👤 {uid}{badge} · 💎 ${bal:.2f}", callback_data=f"mgmt_user_{uid}"))
+        markup.add(types.InlineKeyboardButton(colored_btn(f"👤 {uid}{badge} · 💎 ${bal:.2f}", idx), callback_data=f"mgmt_user_{uid}"))
     nav = []
     if page > 0:
-        nav.append(types.InlineKeyboardButton("⬅️ Prev", callback_data=f"mgmt_users_{page - 1}"))
+        nav.append(types.InlineKeyboardButton(colored_btn("⬅️ Prev", 0), callback_data=f"mgmt_users_{page - 1}"))
     if page < total_pages - 1:
-        nav.append(types.InlineKeyboardButton("Next ➡️", callback_data=f"mgmt_users_{page + 1}"))
+        nav.append(types.InlineKeyboardButton(colored_btn("Next ➡️", 1), callback_data=f"mgmt_users_{page + 1}"))
     if nav:
         markup.add(*nav)
     markup.add(types.InlineKeyboardButton(f"📄 {page + 1}/{total_pages} · Total {total}", callback_data="noop"))
-    markup.add(types.InlineKeyboardButton("🔙 Back to Management", callback_data="admin_management"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Back to Management')}", callback_data="admin_management"))
     return markup, total_pages, total
 
 
 def get_user_detail_keyboard(target_uid):
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("➕🟢 Add", callback_data=f"mgmt_bal_add_{target_uid}"),
-        types.InlineKeyboardButton("➖🔴 Sub", callback_data=f"mgmt_bal_sub_{target_uid}"),
-        types.InlineKeyboardButton("✏️🟡 Set", callback_data=f"mgmt_bal_set_{target_uid}"),
-        types.InlineKeyboardButton("🔄⚪ Reset", callback_data=f"mgmt_bal_reset_{target_uid}"),
+        types.InlineKeyboardButton(colored_btn("➕ Add", 1), callback_data=f"mgmt_bal_add_{target_uid}"),
+        types.InlineKeyboardButton(colored_btn("➖ Sub", 2), callback_data=f"mgmt_bal_sub_{target_uid}"),
+        types.InlineKeyboardButton(colored_btn("✏️ Set", 0), callback_data=f"mgmt_bal_set_{target_uid}"),
+        types.InlineKeyboardButton(colored_btn("🔄 Reset", 2), callback_data=f"mgmt_bal_reset_{target_uid}"),
     )
     markup.add(
-        types.InlineKeyboardButton("📦🔵 Purchases", callback_data=f"mgmt_hist_pur_{target_uid}"),
-        types.InlineKeyboardButton("💎🟣 Deposits", callback_data=f"mgmt_hist_dep_{target_uid}"),
+        types.InlineKeyboardButton(colored_btn("📦 Purchases", 0), callback_data=f"mgmt_hist_pur_{target_uid}"),
+        types.InlineKeyboardButton(colored_btn("💎 Deposits", 1), callback_data=f"mgmt_hist_dep_{target_uid}"),
     )
-    markup.add(types.InlineKeyboardButton("🔙 Users List", callback_data="mgmt_users_0"))
-    markup.add(types.InlineKeyboardButton("🛠️ Admin Panel", callback_data="admin_back"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Users List')}", callback_data="mgmt_users_0"))
+    markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Admin Panel')}", callback_data="admin_back"))
     return markup
 
 
@@ -1979,7 +2024,7 @@ def get_user_detail_text(target_uid):
     lang = user_languages.get(int(target_uid), "en")
     role_str = "Dev 🧑‍💻" if is_dev(target_uid) else ("Admin 👑" if is_admin(target_uid) else "No")
     return (
-        f"👤🌈 <b>User Control</b>\n━━━━━━━━━━━━━━━━━━\n"
+        f"👤🌈 <b>{fancy_text('User Control')}</b>\n━━━━━━━━━━━━━━━━━━\n"
         f"🆔 ID: <code>{target_uid}</code>\n💎 Balance: <b>${bal:.2f}</b>\n🌐 Lang: <b>{lang}</b>\n"
         f"👑 Role: <b>{role_str}</b>\n📦 Purchases: <b>{len(pur)}</b> · 💰 Deposits: <b>{len(dep)}</b>"
     )
@@ -2002,7 +2047,7 @@ def admin_command(message):
     if is_dev(user_id):
         with state_lock:
             user_states.pop(user_id, None)
-        bot.send_message(message.chat.id, "🛠️🌈 <b>Admin Control Center (Dev Access)</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+        bot.send_message(message.chat.id, f"🛠️🌈 <b>{fancy_text('Admin Control Center (Dev Access)')}</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         return
     with state_lock:
         user_states[user_id] = "waiting_for_admin_password"
@@ -2032,7 +2077,6 @@ def handle_document_uploads(message):
         handle_all_messages(message)
         return
 
-    # Upload one or multiple .txt stock files for Others (VPN / Google Voice / Gmail)
     if cur_state.startswith("waiting_oth_txt_") and is_admin(user_id):
         target_key = cur_state.replace("waiting_oth_txt_", "", 1)
         fname = (message.document.file_name or "").lower()
@@ -2096,7 +2140,6 @@ def handle_all_messages(message):
     with state_lock:
         state = user_states.get(user_id, "")
 
-    # Others stock: accept both .txt files and typed/pasted lines one after another
     if state.startswith("waiting_oth_txt_") and is_admin(user_id):
         if text.strip() == "/cancel":
             cancel_operation(message)
@@ -2106,7 +2149,6 @@ def handle_all_messages(message):
             _handle_others_stock_text_input(message, user_id, target_key, text)
             return
 
-    # Dev-only Note edits
     if state == "dev_edit_panel_note" and is_dev(user_id):
         note = text.strip()
         if not note:
@@ -2131,7 +2173,6 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, "✅ User Deposit Note updated!\n" + get_panel_deposit_control_text(), parse_mode="HTML", reply_markup=get_panel_deposit_control_keyboard())
         return
 
-    # Others folder Add & Edit states (VPN: Name -> Duration -> Price; Others: Name -> Price)
     if state == "waiting_oth_add_name" and is_admin(user_id):
         name = text.strip()
         if not name:
@@ -2235,13 +2276,13 @@ def handle_all_messages(message):
         )
         return
 
-    is_products = text in [LANG["en"]["menu_products"], LANG["zh"]["menu_products"]]
-    is_account = text in [LANG["en"]["menu_account"], LANG["zh"]["menu_account"]]
-    is_lang = text in [LANG["en"]["menu_lang"], LANG["zh"]["menu_lang"]]
-    is_balance = text in [LANG["en"]["menu_balance"], LANG["zh"]["menu_balance"]]
-    is_support = text in [LANG["en"]["menu_support"], LANG["zh"]["menu_support"]]
-    is_stars = text in [LANG["en"]["menu_stars"], LANG["zh"]["menu_stars"]]
-    is_admin_menu = text in [LANG["en"]["menu_admin"], LANG["zh"]["menu_admin"]]
+    is_products = text in menu_label_variants("menu_products", 0)
+    is_account = text in menu_label_variants("menu_account", 0)
+    is_lang = text in menu_label_variants("menu_lang", 1)
+    is_balance = text in menu_label_variants("menu_balance", 1)
+    is_support = text in menu_label_variants("menu_support", 2)
+    is_stars = text in menu_label_variants("menu_stars", 2)
+    is_admin_menu = text in menu_label_variants("menu_admin", 0)
 
     if any([is_products, is_account, is_lang, is_balance, is_support, is_stars, is_admin_menu]):
         with state_lock:
@@ -2277,7 +2318,6 @@ def handle_all_messages(message):
             bot.send_message(message.chat.id, t["stars"], parse_mode="HTML", disable_web_page_preview=True, reply_markup=get_stars_premium_keyboard(user_id))
             return
 
-    # Admin GIF/Animation/Photo upload for Buy Premium & Buy Stars
     if state in {"waiting_for_prem_media", "waiting_for_stars_media"} and is_admin(user_id):
         target_name = "PREMIUM_MEDIA" if state == "waiting_for_prem_media" else "STARS_MEDIA"
         media_type = None
@@ -2320,7 +2360,6 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, f"✅ Saved <b>{media_type}</b> for <b>{label}</b>!", parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
         return
 
-    # Admin edits for Telegram Premium & Stars
     if state.startswith("adm_edit_pm_") and is_admin(user_id):
         key = state.replace("adm_edit_pm_", "")
         try:
@@ -2385,7 +2424,6 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, f"✅ Updated star price → <b>{price:.3f} USDT</b>", parse_mode="HTML", reply_markup=get_admin_tg_stars_plans_keyboard(user_id))
         return
 
-    # Recipient input for "For others" (Premium)
     if state == "waiting_for_prem_recipient":
         recipient = text.strip()
         if not recipient:
@@ -2403,7 +2441,6 @@ def handle_all_messages(message):
         )
         return
 
-    # Recipient input for "For others" (Stars)
     if state == "waiting_for_stars_recipient":
         recipient = text.strip()
         if not recipient:
@@ -2431,7 +2468,7 @@ def handle_all_messages(message):
         if text.strip() == ADMIN_PASSWORD:
             with state_lock:
                 user_states.pop(user_id, None)
-            bot.send_message(message.chat.id, "🛠️🌈 <b>Admin Control Center</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+            bot.send_message(message.chat.id, f"🛠️🌈 <b>{fancy_text('Admin Control Center')}</b>", parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         else:
             bot.send_message(message.chat.id, "❌ Wrong password! Try again or /cancel:")
         return
@@ -2633,7 +2670,6 @@ def handle_all_messages(message):
         bot.send_message(message.chat.id, f"✅ {old_country} → <b>{new_country}</b>", parse_mode="HTML", reply_markup=get_admin_country_folder_keyboard(user_id))
         return
 
-    # Dual Broadcast: Bot Users + Channel
     if state == "waiting_for_broadcast_message" and is_admin(user_id):
         with state_lock:
             user_states.pop(user_id, None)
@@ -2715,8 +2751,8 @@ def handle_all_messages(message):
             user_states.pop(user_id, None)
         save_pending_deposit(dep_id, dep_data)
         admin_markup = types.InlineKeyboardMarkup(row_width=2).add(
-            types.InlineKeyboardButton("✅🟢 Accept", callback_data=f"dep_accept_{dep_id}"),
-            types.InlineKeyboardButton("❌🔴 Reject", callback_data=f"dep_reject_{dep_id}"),
+            types.InlineKeyboardButton(colored_btn("✅ Accept", 1), callback_data=f"dep_accept_{dep_id}"),
+            types.InlineKeyboardButton(colored_btn("❌ Reject", 2), callback_data=f"dep_reject_{dep_id}"),
         )
         for adm_id in get_all_admin_notify_ids():
             try:
@@ -2774,7 +2810,6 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
             return
         price_per_unit = float(c_data.get("price", 1.00))
 
-        # Auto-delivery for Others (VPN / Google Voice / Gmail) from .txt / text stock
         if c_data.get("is_others"):
             cat_key = c_data.get("others_cat")
             sub_key = c_data.get("others_sub")
@@ -2816,7 +2851,7 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
         file_buf = io.BytesIO("\n".join(lines).encode("utf-8"))
         dur_line = f"\n⏳ Duration: <b>{dur_val}</b>" if dur_val else ""
         caption = (
-            f"✅🎉 <b>Purchase Successful!</b>\n"
+            f"✅🎉 <b>{fancy_text('Purchase Successful!')}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"📦 Item: <b>{item_label}</b>{dur_line}\n"
             f"🔢 Qty: <b>{qty}</b>\n"
@@ -2881,7 +2916,7 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
                         "zip",
                         buf,
                         f"{display_name}_{short}.zip",
-                        t["deliver_zip_caption"].format(flag=flag, name=display_name, file=short, tfa=tfa_code, price=price_per_unit, balance=user_balances[user_id]),
+                        t["deliver_zip_caption"].format(flag=flag, name=fancy_text(display_name), file=short, tfa=tfa_code, price=price_per_unit, balance=user_balances[user_id]),
                     ))
                 elif accounts_list:
                     acc = accounts_list.pop(0)
@@ -2889,7 +2924,7 @@ def process_product_purchase(chat_id, user_id, region_key, item_key, qty):
                     user_purchases.setdefault(user_id, []).append({"text": f"Bought {found_region}/{clean_en}: {acc.get('number','N/A')} ${price_per_unit:.2f}", "qty": 1, "amount": price_per_unit, "timestamp": time.time()})
                     deliveries.append((
                         "acc",
-                        t["deliver_acc_text"].format(flag=flag, name=display_name, num=acc.get("number", "N/A"), tfa=acc.get("2fa", "N/A"), price=price_per_unit, balance=user_balances[user_id]),
+                        t["deliver_acc_text"].format(flag=flag, name=fancy_text(display_name), num=acc.get("number", "N/A"), tfa=acc.get("2fa", "N/A"), price=price_per_unit, balance=user_balances[user_id]),
                     ))
             except Exception as e:
                 product_inventory = snapshot_inventory
@@ -2919,7 +2954,6 @@ def handle_inline_clicks(call):
     t = LANG[lang_code]
     data = call.data
 
-    # Dev-only Panel & Deposit Control callbacks
     if data in {"dev_panel_deposit_control", "dev_toggle_admin_panel", "dev_toggle_user_deposit", "dev_edit_panel_note", "dev_edit_deposit_note"}:
         if not is_dev(user_id):
             bot.answer_callback_query(call.id, "❌ Dev IDs only!", show_alert=True)
@@ -2947,7 +2981,7 @@ def handle_inline_clicks(call):
             bot.send_message(call.message.chat.id, "✏️ Send new User Deposit Note (or /cancel):")
             return
         bot.edit_message_text(
-            "🔐 <b>Panel & Deposit Control</b>\n" + get_panel_deposit_control_text(),
+            f"🔐 <b>{fancy_text('Panel & Deposit Control')}</b>\n" + get_panel_deposit_control_text(),
             call.message.chat.id,
             call.message.message_id,
             parse_mode="HTML",
@@ -2972,11 +3006,10 @@ def handle_inline_clicks(call):
         send_force_join_prompt(call.message.chat.id, user_id)
         return
 
-    # Others folder callbacks (VPN with duration, Google Voice, Gmail -> Old Gmail / New Gmail)
     if data == "admin_others_folder" and is_admin(user_id):
         bot.answer_callback_query(call.id)
         bot.edit_message_text(
-            "📦 <b>Others Folder</b>\nSelect a category (synced with Select Region):",
+            f"📦 <b>{fancy_text('Others Folder')}</b>\nSelect a category (synced with Select Region):",
             call.message.chat.id,
             call.message.message_id,
             parse_mode="HTML",
@@ -3119,7 +3152,6 @@ def handle_inline_clicks(call):
         )
         return
 
-    # Stars & Premium flows
     if data == "sp_close":
         bot.answer_callback_query(call.id)
         try:
@@ -3241,10 +3273,9 @@ def handle_inline_clicks(call):
                 pass
         return
 
-    # Admin Telegram Premium & Stars menus
     if data == "admin_tg_premium" and is_admin(user_id):
         bot.answer_callback_query(call.id)
-        bot.edit_message_text("⭐ <b>Telegram Premium Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
+        bot.edit_message_text(f"⭐ <b>{fancy_text('Telegram Premium Settings')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
         return
 
     if data == "admin_upload_prem_media" and is_admin(user_id):
@@ -3267,7 +3298,7 @@ def handle_inline_clicks(call):
             PREMIUM_MEDIA["file_id"] = None
         save_telegram_shop_settings()
         bot.answer_callback_query(call.id, "Cleared!", show_alert=True)
-        bot.edit_message_text("⭐ <b>Telegram Premium Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
+        bot.edit_message_text(f"⭐ <b>{fancy_text('Telegram Premium Settings')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
         return
 
     if data == "admin_clear_stars_media" and is_admin(user_id):
@@ -3276,17 +3307,17 @@ def handle_inline_clicks(call):
             STARS_MEDIA["file_id"] = None
         save_telegram_shop_settings()
         bot.answer_callback_query(call.id, "Cleared!", show_alert=True)
-        bot.edit_message_text("⭐ <b>Telegram Premium Settings</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
+        bot.edit_message_text(f"⭐ <b>{fancy_text('Telegram Premium Settings')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_premium_keyboard(user_id))
         return
 
     if data == "admin_tg_prem_menu" and is_admin(user_id):
         bot.answer_callback_query(call.id)
-        bot.edit_message_text("💎 <b>Edit Buy Premium (Months & Price)</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_prem_plans_keyboard(user_id))
+        bot.edit_message_text(f"💎 <b>{fancy_text('Edit Buy Premium (Months & Price)')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_prem_plans_keyboard(user_id))
         return
 
     if data == "admin_tg_stars_menu" and is_admin(user_id):
         bot.answer_callback_query(call.id)
-        bot.edit_message_text("🌟 <b>Edit Buy Stars (Star & Star Price)</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_stars_plans_keyboard(user_id))
+        bot.edit_message_text(f"🌟 <b>{fancy_text('Edit Buy Stars (Star & Star Price)')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_tg_stars_plans_keyboard(user_id))
         return
 
     if data.startswith(("adm_edit_pm_", "adm_edit_pp_", "adm_edit_ss_", "adm_edit_sp_")) and is_admin(user_id):
@@ -3303,7 +3334,6 @@ def handle_inline_clicks(call):
         bot.edit_message_text(prompts[prefix], call.message.chat.id, call.message.message_id)
         return
 
-    # Remaining admin & user callbacks
     if data == "admin_resync_regions" and is_admin(user_id):
         with state_lock:
             reorganize_inventory_by_region(product_inventory)
@@ -3416,11 +3446,11 @@ def handle_inline_clicks(call):
     if data == "mgmt_top_balance" and is_admin(user_id):
         top = sorted(all_users, key=lambda u: user_balances.get(int(u), 0.0), reverse=True)[:10]
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for uid in top:
-            markup.add(types.InlineKeyboardButton(f"💎 {uid} · ${user_balances.get(int(uid), 0.0):.2f}", callback_data=f"mgmt_user_{uid}"))
-        markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="admin_management"))
+        for idx, uid in enumerate(top):
+            markup.add(types.InlineKeyboardButton(colored_btn(f"💎 {uid} · ${user_balances.get(int(uid), 0.0):.2f}", idx), callback_data=f"mgmt_user_{uid}"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Back')}", callback_data="admin_management"))
         bot.answer_callback_query(call.id)
-        bot.edit_message_text("💎🌈 <b>Top Balances</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
+        bot.edit_message_text(f"💎🌈 <b>{fancy_text('Top Balances')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
     if data.startswith("mgmt_user_") and is_admin(user_id):
@@ -3449,7 +3479,7 @@ def handle_inline_clicks(call):
     if data.startswith("mgmt_hist_pur_") and is_admin(user_id):
         uid = int(data.replace("mgmt_hist_pur_", ""))
         lines = [p.get("text", "") if isinstance(p, dict) else str(p) for p in user_purchases.get(uid, [])[-15:]]
-        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🔙 Back", callback_data=f"mgmt_user_{uid}"))
+        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Back')}", callback_data=f"mgmt_user_{uid}"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("📦 " + ("\n".join(lines) or "Empty"), call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3457,7 +3487,7 @@ def handle_inline_clicks(call):
     if data.startswith("mgmt_hist_dep_") and is_admin(user_id):
         uid = int(data.replace("mgmt_hist_dep_", ""))
         lines = [d.get("text", "") if isinstance(d, dict) else str(d) for d in user_deposits.get(uid, [])[-15:]]
-        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🔙 Back", callback_data=f"mgmt_user_{uid}"))
+        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(f"🟦 < {fancy_text('Back')}", callback_data=f"mgmt_user_{uid}"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("💎 " + ("\n".join(lines) or "Empty"), call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3475,8 +3505,8 @@ def handle_inline_clicks(call):
     if data == "user_my_bills":
         p_lines = [p.get("text", "") if isinstance(p, dict) else str(p) for p in user_purchases.get(user_id, [])[-8:]]
         d_lines = [d.get("text", "") if isinstance(d, dict) else str(d) for d in user_deposits.get(user_id, [])[-8:]]
-        txt = f"🧾🌈 <b>Bills</b>\n📦 " + (" | ".join(p_lines) or "-") + "\n💎 " + (" | ".join(d_lines) or "-")
-        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(t["back"], callback_data="back_to_account"))
+        txt = f"🧾🌈 <b>{fancy_text('Bills')}</b>\n📦 " + (" | ".join(p_lines) or "-") + "\n💎 " + (" | ".join(d_lines) or "-")
+        markup = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="back_to_account"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text(txt, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
@@ -3490,7 +3520,7 @@ def handle_inline_clicks(call):
         r_key = data.replace("select_region_", "")
         r_data = get_regions_dict().get(r_key, {})
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(t["region_countries"].format(region_name=get_region_display_text(r_key, r_data, lang_code)), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_region_countries_keyboard(r_key, user_id))
+        bot.edit_message_text(t["region_countries"].format(region_name=fancy_text(get_region_display_text(r_key, r_data, lang_code))), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_region_countries_keyboard(r_key, user_id))
         return
 
     if data.startswith("select_country_"):
@@ -3504,13 +3534,13 @@ def handle_inline_clicks(call):
         name = format_country_display_name(country, raw_name, lang_code)
         stock = len(c_data.get("stock_entries", [])) if c_data.get("is_others") else (len(c_data.get("accounts", [])) + sum(len(zf.get("extracted_files", [])) for zf in c_data.get("zip_files", []) if isinstance(zf, dict)))
         dur_val = c_data.get("duration", "") if c_data.get("is_others") and c_data.get("others_cat") == "vpn" else ""
-        duration_line = f"\n⏳ Duration: <b>{dur_val}</b>" if dur_val else ""
+        duration_line = f"\n⏳ Duration: <b>{fancy_text(dur_val)}</b>" if dur_val else ""
         markup = types.InlineKeyboardMarkup(row_width=1).add(
-            types.InlineKeyboardButton(t["select_qty_btn"], callback_data=f"buy_country_{region_key}__{country}"),
-            types.InlineKeyboardButton(t["back"], callback_data=f"select_region_{region_key}"),
+            types.InlineKeyboardButton(colored_btn(t["select_qty_btn"], 1), callback_data=f"buy_country_{region_key}__{country}"),
+            types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data=f"select_region_{region_key}"),
         )
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=name, code_part=code_part, price=price, stock=stock, duration_line=duration_line), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
+        bot.edit_message_text(t["country_detail"].format(badge=stock_badge(stock), flag=flag, name=fancy_text(name), code_part=code_part, price=price, stock=stock, duration_line=duration_line), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=markup)
         return
 
     if data.startswith("buy_country_"):
@@ -3520,7 +3550,7 @@ def handle_inline_clicks(call):
         raw_name = c_data.get("names", {}).get(lang_code, country) if isinstance(c_data.get("names"), dict) else country
         name = format_country_display_name(country, raw_name, lang_code)
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(t["qty_header"].format(flag=flag, name=name), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_quantity_keyboard(region_key, country, user_id))
+        bot.edit_message_text(t["qty_header"].format(flag=flag, name=fancy_text(name)), call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_quantity_keyboard(region_key, country, user_id))
         return
 
     if data.startswith("qty_other_"):
@@ -3552,13 +3582,13 @@ def handle_inline_clicks(call):
 
     if data == "admin_edit_regions_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict().items():
+        for idx, (r_key, r_data) in enumerate(get_regions_dict().items()):
             title = get_region_display_text(r_key, r_data, "en")
             markup.add(
-                types.InlineKeyboardButton(f"✏️ {title}", callback_data=f"admin_rename_region_{r_key}"),
-                types.InlineKeyboardButton(f"❌ {title}", callback_data=f"admin_delete_region_{r_key}"),
+                types.InlineKeyboardButton(colored_btn(f"✏️ {title}", idx), callback_data=f"admin_rename_region_{r_key}"),
+                types.InlineKeyboardButton(colored_btn(f"❌ {title}", 2), callback_data=f"admin_delete_region_{r_key}"),
             )
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_region_folder"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_region_folder"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("🌐 Regions:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3580,9 +3610,9 @@ def handle_inline_clicks(call):
 
     if data == "admin_add_country_region_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict().items():
-            markup.add(types.InlineKeyboardButton(f"➕ {get_region_display_text(r_key, r_data, 'en')}", callback_data=f"admin_add_country_in_{r_key}"))
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_country_folder"))
+        for idx, (r_key, r_data) in enumerate(get_regions_dict().items()):
+            markup.add(types.InlineKeyboardButton(colored_btn(f"➕ {get_region_display_text(r_key, r_data, 'en')}", idx), callback_data=f"admin_add_country_in_{r_key}"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_country_folder"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("Select fallback region:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3597,9 +3627,9 @@ def handle_inline_clicks(call):
 
     if data == "admin_edit_countries_region_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict().items():
-            markup.add(types.InlineKeyboardButton(f"📁 {get_region_display_text(r_key, r_data, 'en')}", callback_data=f"admin_edit_countries_in_{r_key}"))
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_country_folder"))
+        for idx, (r_key, r_data) in enumerate(get_regions_dict().items()):
+            markup.add(types.InlineKeyboardButton(colored_btn(f"📁 {get_region_display_text(r_key, r_data, 'en')}", idx), callback_data=f"admin_edit_countries_in_{r_key}"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_country_folder"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("Select region:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3607,14 +3637,14 @@ def handle_inline_clicks(call):
     if data.startswith("admin_edit_countries_in_") and is_admin(user_id):
         r_key = data.replace("admin_edit_countries_in_", "")
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for c_name, c_val in get_region_items(r_key).items():
+        for idx, (c_name, c_val) in enumerate(get_region_items(r_key).items()):
             flag = get_country_flag(c_name, c_val.get("code", "") if isinstance(c_val, dict) else "")
             markup.add(
-                types.InlineKeyboardButton(f"💵 {flag} {c_name}", callback_data=f"admin_edit_price_{r_key}__{c_name}"),
-                types.InlineKeyboardButton(f"✏️ {flag} {c_name}", callback_data=f"admin_rename_country_{r_key}__{c_name}"),
-                types.InlineKeyboardButton(f"❌ {flag} {c_name}", callback_data=f"admin_delete_country_{r_key}__{c_name}"),
+                types.InlineKeyboardButton(colored_btn(f"💵 {flag} {c_name}", idx), callback_data=f"admin_edit_price_{r_key}__{c_name}"),
+                types.InlineKeyboardButton(colored_btn(f"✏️ {flag} {c_name}", idx + 1), callback_data=f"admin_rename_country_{r_key}__{c_name}"),
+                types.InlineKeyboardButton(colored_btn(f"❌ {flag} {c_name}", 2), callback_data=f"admin_delete_country_{r_key}__{c_name}"),
             )
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_edit_countries_region_menu"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_edit_countries_region_menu"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("🌐 Countries:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3646,9 +3676,9 @@ def handle_inline_clicks(call):
 
     if data == "admin_add_zip_region_menu" and is_admin(user_id):
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for r_key, r_data in get_regions_dict().items():
-            markup.add(types.InlineKeyboardButton(f"📁 {get_region_display_text(r_key, r_data, 'en')}", callback_data=f"admin_zip_countries_in_{r_key}"))
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_back"))
+        for idx, (r_key, r_data) in enumerate(get_regions_dict().items()):
+            markup.add(types.InlineKeyboardButton(colored_btn(f"📁 {get_region_display_text(r_key, r_data, 'en')}", idx), callback_data=f"admin_zip_countries_in_{r_key}"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_back"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("Select region for ZIP:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3656,9 +3686,9 @@ def handle_inline_clicks(call):
     if data.startswith("admin_zip_countries_in_") and is_admin(user_id):
         r_key = data.replace("admin_zip_countries_in_", "")
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for c_name in get_region_items(r_key):
-            markup.add(types.InlineKeyboardButton(f"🗂️ {c_name}", callback_data=f"select_zip_country_{r_key}__{c_name}"))
-        markup.add(types.InlineKeyboardButton(t["back"], callback_data="admin_add_zip_region_menu"))
+        for idx, c_name in enumerate(get_region_items(r_key)):
+            markup.add(types.InlineKeyboardButton(colored_btn(f"🗂️ {c_name}", idx), callback_data=f"select_zip_country_{r_key}__{c_name}"))
+        markup.add(types.InlineKeyboardButton(f"🟦 < {fancy_text(t['back'])}", callback_data="admin_add_zip_region_menu"))
         bot.answer_callback_query(call.id)
         bot.edit_message_text("Select country for ZIP:", call.message.chat.id, call.message.message_id, reply_markup=markup)
         return
@@ -3684,7 +3714,7 @@ def handle_inline_clicks(call):
             bot.answer_callback_query(call.id, ADMIN_PANEL_NOTE, show_alert=True)
             return
         bot.answer_callback_query(call.id)
-        bot.edit_message_text("🛠️🌈 <b>Admin Control Center</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
+        bot.edit_message_text(f"🛠️🌈 <b>{fancy_text('Admin Control Center')}</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=get_admin_panel_keyboard(user_id))
         return
 
     if data == "noop":
